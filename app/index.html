@@ -685,6 +685,17 @@
           transition: none;
         }
       }
+      .confirm-name {
+        min-width: 64px;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .confirm-name small {
+        display: block;
+        font-weight: 500;
+        font-size: 12px;
+        color: var(--accent);
+      }
     </style>
     <link
       rel="icon"
@@ -1073,9 +1084,10 @@
         return `${w}${unit} ${best[1]}`;
       }
 
-      // 남은 양이 이 정도 이하면 다 쓴 걸로 봐요
+      // 남은 양이 0이면 다 쓴 걸로 봐요.
+      // 1/3모를 0.33으로 계산하면서 생기는 아주 작은 오차(한 팩의 1% 이하)만 0으로 쳐요.
       function isUsedUp(item) {
-        return item.amt <= Math.max(item.pack * 0.06, 1e-6);
+        return item.amt <= Math.max(item.pack * 0.01, 1e-6);
       }
 
       /* ───── 3. 저장 ───── */
@@ -1143,29 +1155,91 @@
       }
 
       let state = load() || emptyState();
+      // 예전 형식(재료 하나짜리 계획)으로 저장된 데이터는 새 형식으로 바꿔요
+      for (const p of state.plans)
+        if (!p.targets) p.targets = [{ name: p.target, startAmt: p.startAmt, unit: p.unit }];
+
       let tab = "fridge";
       let openItem = null; // 냉장고에서 펼친 재료 id
-      let target = null; // 오늘 뭐 먹지에서 고른 재료 이름
+      let selected = null; // 오늘 뭐 먹지에서 함께 지우려고 고른 재료 이름들 (null이면 자동으로 고름)
       let showMore = false; // 계획을 더 많이 볼지
       let swapping = null; // { plan, idx } 바꿀 끼니
-      let confirming = null; // { plan, idx, amt } 쓴 양 확인 중인 끼니
+      let confirming = null; // { plan, idx, amts: { 재료: 쓴 양 } } 쓴 양 확인 중인 끼니
 
       /* ───── 4. 계획 만들기 ───── */
+
+      const MAX_TARGETS = 3; // 한 번에 함께 지울 수 있는 재료 수
+      const MAX_MEALS = 4; // 한 계획의 최대 끼니 수
+      const MEALS_PER_DAY = 2; // 하루에 최대 몇 끼까지 계획할지
+      const MAX_BOOST = 1.3; // 남는 양을 배분할 때 한 끼에 레시피보다 최대 몇 배까지 더 넣을지
+      const MIN_SCALE = 0.8; // 양이 모자랄 때 한 끼에 레시피의 몇 배까지 덜 넣어도 될지
+
+      // 계란·어묵·깻잎·참치캔처럼 낱개로 세는 재료는 1개씩만 더 넣을 수 있어요
+      const isCountable = (name) => {
+        const i = info(name);
+        return i.unit !== "g" && i.unit !== "ml" && i.step >= 1;
+      };
 
       function findItem(name) {
         return state.items.find((i) => i.name === name);
       }
 
-      // 재료 하나(name)를 딱 다 쓰는 1~3끼 조합을 찾아 점수 순으로 돌려줘요
-      function plansFor(name, limit = 3) {
-        const item = findItem(name);
-        if (!item) return [];
-        const d = ddayOf(item.exp);
-        if (d < 0) return [];
-        const r = item.amt;
-        const scrap = r <= item.pack * 0.5; // 반 팩 이하로 남은 자투리
-        const maxMeals = Math.min(3, (d + 1) * 2); // 하루 최대 2끼
-        const cands = RECIPES.filter((rc) => rc.uses[name]);
+      // 기본으로 골라둘 재료: 2일 안에 상하는 재료(최대 3개), 없으면 가장 빨리 상하는 재료 하나
+      function defaultSelection(choices) {
+        const urgent = choices.filter((i) => i.d <= 2).slice(0, MAX_TARGETS);
+        return (urgent.length ? urgent : choices.slice(0, 1)).map((i) => i.name);
+      }
+
+      // 끼니를 기한이 급한 순서로 오늘부터 배치해요.
+      // 모든 끼니가 그 끼니에 쓰는 재료의 기한 안에 들어가면 [정렬된 레시피, 끼니 이름]을, 안 되면 null을 돌려줘요.
+      function schedule(combo, deadline) {
+        const ordered = combo
+          .map((rc) => ({
+            rc,
+            due: Math.min(
+              ...Object.keys(rc.uses)
+                .filter((n) => n in deadline)
+                .map((n) => deadline[n]),
+            ),
+          }))
+          .sort((a, b) => a.due - b.due || a.rc.time - b.rc.time);
+        const lastDay = Math.max(...Object.values(deadline));
+        const names = ["오늘", "내일", "모레", "글피"];
+        for (const perDay of combo.length <= lastDay + 1 ? [1, MEALS_PER_DAY] : [MEALS_PER_DAY]) {
+          const fits = ordered.every((m, i) => Math.floor(i / perDay) <= m.due);
+          if (!fits) continue;
+          const labels = ordered.map((_, i) => {
+            const day = Math.floor(i / perDay);
+            const label = names[day] || `${day}일 뒤`;
+            return perDay === 2 ? label + (i % 2 === 0 ? " 점심" : " 저녁") : label;
+          });
+          return { combo: ordered.map((m) => m.rc), labels };
+        }
+        return null;
+      }
+
+      // 고른 재료들(names)을 각자의 소비기한 안에 남김없이 쓰는 1~4끼 조합을 찾아 점수 순으로 돌려줘요
+      function plansFor(names, limit = 3) {
+        const targets = names
+          .map(findItem)
+          .filter(Boolean)
+          .map((it) => ({
+            name: it.name,
+            amt: it.amt,
+            pack: it.pack,
+            unit: it.unit,
+            d: ddayOf(it.exp),
+          }))
+          .filter((t) => t.d >= 0);
+        if (!targets.length) return [];
+
+        const deadline = Object.fromEntries(targets.map((t) => [t.name, t.d]));
+        const lastDay = Math.max(...targets.map((t) => t.d));
+        const maxMeals = Math.min(MAX_MEALS, (lastDay + 1) * MEALS_PER_DAY);
+        // 재료 하나만 반 팩 이하로 남은 자투리라면, 한 끼에 있는 만큼만 넣어도 되게 해요
+        const scrap = targets.length === 1 && targets[0].amt <= targets[0].pack * 0.5;
+
+        const cands = RECIPES.filter((rc) => targets.some((t) => rc.uses[t.name]));
         const combos = [];
         const pick = (start, chosen) => {
           if (chosen.length) combos.push(chosen.slice());
@@ -1180,19 +1254,60 @@
 
         const results = [];
         for (const combo of combos) {
-          const used = combo.reduce((s, rc) => s + rc.uses[name], 0);
-          const leftover = r - used;
-          // 가진 양보다 많이 필요하면 제외 (20%까지는 조금 적게 넣어도 돼요)
-          // 자투리는 한 끼짜리 메뉴에 있는 만큼만 넣으면 되니 허용해요
           const scrapMeal = scrap && combo.length === 1;
-          if (leftover < -0.2 * r && !scrapMeal) continue;
-          const leftFrac = Math.max(leftover, 0) / r;
 
-          // 다른 재료가 충분한지
+          // 1) 고른 재료마다: 레시피대로 쓰면 얼마나 남거나 모자라는지 보고,
+          //    남으면 끼니마다 조금씩 더 넣고(최대 30%), 모자라면 조금씩 덜 넣어서(최대 20%) 딱 맞춰요
+          let leftSum = 0;
+          let adjustPenalty = 0;
+          let ok = true;
+          const perTarget = [];
+          for (const t of targets) {
+            const used = combo.reduce((s, rc) => s + (rc.uses[t.name] || 0), 0);
+            if (used === 0) {
+              ok = false; // 고른 재료를 하나도 안 쓰는 조합은 제외
+              break;
+            }
+            let scale = 1; // 끼니마다 레시피 양에 곱할 배율
+            let extra = 0; // 낱개 재료를 몇 개 더 넣을지
+            let left = t.amt - used;
+            if (left < 0) {
+              // 모자라면 덜 넣기 (자투리 한 끼는 있는 만큼만 넣으면 되니 제한 없음)
+              scale = t.amt / used;
+              if (scale < MIN_SCALE && !scrapMeal) {
+                ok = false;
+                break;
+              }
+              left = 0;
+            } else if (left > 0) {
+              if (isCountable(t.name)) {
+                const meals = combo.filter((rc) => rc.uses[t.name]).length;
+                extra = Math.min(Math.floor(left + 1e-9), meals); // 끼니마다 최대 1개씩
+                left -= extra;
+              } else {
+                scale = Math.min(t.amt / used, MAX_BOOST);
+                left = t.amt - used * scale;
+              }
+            }
+            // 한 팩의 1% 이하는 계산 오차로 보고, 마지막 끼니에 남은 양을 전부 넣으면 0이 돼요
+            if (left <= t.pack * 0.01) left = 0;
+            const leftFrac = left / t.amt;
+            leftSum += leftFrac;
+            // 레시피 양에서 많이 벗어날수록 조금씩 감점해서, 딱 떨어지는 조합을 먼저 추천해요
+            adjustPenalty += scrapMeal ? 0 : Math.abs(scale - 1) * 25 + extra * 3;
+            perTarget.push({ ...t, used, left, leftFrac, scale, extra });
+          }
+          if (!ok) continue;
+
+          // 2) 각 재료의 소비기한 안에 끼니를 배치할 수 있는지
+          const plan = schedule(combo, deadline);
+          if (!plan) continue;
+
+          // 3) 함께 쓰는 다른 재료가 충분한지
           const need = {};
           for (const rc of combo)
             for (const [n, a] of Object.entries(rc.uses))
-              if (n !== name) need[n] = (need[n] || 0) + a;
+              if (!(n in deadline)) need[n] = (need[n] || 0) + a;
           const missing = [];
           let urgentBonus = 0;
           for (const [n, a] of Object.entries(need)) {
@@ -1203,51 +1318,102 @@
           if (missing.length > 1) continue;
 
           const time = combo.reduce((s, rc) => s + rc.time, 0);
-          const overPenalty = scrapMeal
-            ? Math.min(Math.max(-leftover, 0) / used, 1) * 15
-            : (Math.max(-leftover, 0) / r) * 40;
           const score =
-            leftFrac * 100 +
-            overPenalty +
+            leftSum * 100 +
+            adjustPenalty +
             missing.length * 30 -
             urgentBonus * 12 +
-            combo.length * 3 +
+            combo.length * 4 +
             time / 20;
-          results.push({ combo, leftover, leftFrac, missing, urgentBonus, score, time, scrapMeal });
+          results.push({
+            combo: plan.combo,
+            labels: plan.labels,
+            amounts: mealAmounts(plan.combo, perTarget),
+            perTarget,
+            leftSum,
+            missing,
+            urgentBonus,
+            score,
+            time,
+            scrapMeal,
+          });
         }
         results.sort((a, b) => a.score - b.score);
-        return results.filter((p) => p.leftFrac <= 0.6).slice(0, limit);
+        return results.filter((p) => p.perTarget.every((t) => t.leftFrac <= 0.6)).slice(0, limit);
       }
 
-      // 진행 중인 계획의 한 끼를 바꿀 때 고를 수 있는 메뉴
+      // 끼니마다 고른 재료를 실제로 얼마나 넣을지: 레시피 양 × 배율, 낱개 재료는 앞 끼니부터 1개씩 더
+      function mealAmounts(combo, perTarget) {
+        const amounts = combo.map(() => ({}));
+        for (const t of perTarget) {
+          let extra = t.extra;
+          combo.forEach((rc, i) => {
+            if (!rc.uses[t.name]) return;
+            let a = rc.uses[t.name] * t.scale;
+            if (extra > 0) {
+              a += 1;
+              extra--;
+            }
+            amounts[i][t.name] = a;
+          });
+        }
+        return amounts;
+      }
+
+      // 셀 수 있는 단위(모·개·대)를 g으로 바꿀 때 쓰는 대략적인 무게
+      // prettier-ignore
+      const GRAMS = { 두부: 300, 애호박: 300, 대파: 100, 양파: 200, 감자: 150, 당근: 200, 토마토: 200, 오이: 200, 브로콜리: 300 };
+
+      // 계획한 양 표시: 레시피 양과 같으면 그대로, 다르면 "반 모 +약 20g", "100g"처럼
+      function fmtPlanned(name, base, amt) {
+        const unit = info(name).unit;
+        const diff = amt - base;
+        if (Math.abs(diff) < 1e-6) return fmtAmt(base, unit);
+        if (unit === "g" || unit === "ml") return `${Math.round(amt / 5) * 5}${unit}`;
+        if (isCountable(name)) return fmtAmt(amt, unit);
+        const g = GRAMS[name];
+        if (g) {
+          const dg = Math.round((Math.abs(diff) * g) / 5) * 5;
+          if (dg === 0) return fmtAmt(base, unit);
+          return `${fmtAmt(base, unit)} ${diff > 0 ? "+" : "−"}약 ${dg}g`;
+        }
+        return fmtAmt(amt, unit);
+      }
+
+      // 진행 중인 계획의 한 끼를 바꿀 때 고를 수 있는 메뉴:
+      // 바꾸려는 메뉴가 쓰던 재료를 똑같이 쓰고, 양이 비슷하고, 지금 냉장고 재료로 만들 수 있는 것
       function swapOptions(plan, idx) {
         const old = RECIPE_BY_ID[plan.meals[idx].rid];
-        const want = old.uses[plan.target];
+        const targetNames = plan.targets.map((t) => t.name);
+        const oldT = targetNames.filter((n) => old.uses[n]);
         const inPlan = new Set(plan.meals.map((m) => m.rid));
-        return RECIPES.filter((rc) => rc.uses[plan.target] && !inPlan.has(rc.id))
+        return RECIPES.filter((rc) => !inPlan.has(rc.id) && oldT.every((n) => rc.uses[n]))
           .map((rc) => {
+            const gap =
+              oldT.reduce((s, n) => s + Math.abs(rc.uses[n] - old.uses[n]) / old.uses[n], 0) /
+              oldT.length;
             const missing = Object.entries(rc.uses).filter(([n, a]) => {
-              if (n === plan.target) return false;
+              if (targetNames.includes(n)) return false;
               const have = findItem(n);
               return !have || have.amt < a * 0.85;
             }).length;
-            return { rc, gap: Math.abs(rc.uses[plan.target] - want) / want, missing };
+            return { rc, gap, missing };
           })
           .filter((o) => o.gap <= 0.4 && o.missing === 0)
           .sort((a, b) => a.gap - b.gap || a.rc.time - b.rc.time)
           .slice(0, 4);
       }
 
-      // 몇 번째 끼니를 언제 먹으면 좋을지
-      function dayLabels(count, d) {
-        const names = ["오늘", "내일", "모레", "글피"];
-        const perDay = count <= d + 1 ? 1 : 2;
-        return Array.from({ length: count }, (_, i) => {
-          const day = Math.floor(i / perDay);
-          const label = names[day] || `${day}일 뒤`;
-          if (perDay === 2) return label + (i % 2 === 0 ? " 점심" : " 저녁");
-          return label;
-        });
+      // 레시피가 고른 재료를 얼마나 쓰는지 한 줄로: "두부 반 모 +약 20g · 돼지고기 80g"
+      // amts가 있으면 계획에서 배분한 양으로 보여줘요
+      function targetUsage(rc, targets, amts) {
+        return targets
+          .filter((t) => rc.uses[t.name])
+          .map(
+            (t) =>
+              `${t.name} ${fmtPlanned(t.name, rc.uses[t.name], amts && amts[t.name] != null ? amts[t.name] : rc.uses[t.name])}`,
+          )
+          .join(" · ");
       }
 
       /* ───── 5. 재료 넣기·빼기, 끼니 완료 ───── */
@@ -1277,18 +1443,21 @@
       function eraseItem(item, type) {
         state.items = state.items.filter((i) => i.id !== item.id);
         state.history.push({ name: item.name, type, date: new Date().toISOString() });
-        // 이 재료를 다 쓰는 계획은 끝난 걸로
-        state.plans = state.plans.filter((p) => p.target !== item.name || type === "eaten");
+        // 버린 재료는 진행 중인 계획에서도 빼요 (다 먹은 재료는 진행률 표시를 위해 남겨둬요)
+        if (type === "thrown") {
+          for (const p of state.plans) p.targets = p.targets.filter((t) => t.name !== item.name);
+          state.plans = state.plans.filter((p) => p.targets.length);
+        }
       }
 
-      // targetAmt: 계획 재료를 실제로 쓴 양 (없으면 레시피 기준)
-      function finishMeal(planId, idx, targetAmt) {
+      // amts: 고른 재료를 실제로 쓴 양 { 재료: 양 } (없으면 레시피 기준)
+      function finishMeal(planId, idx, amts) {
         const plan = state.plans.find((p) => p.id === planId);
         if (!plan || plan.meals[idx].done) return;
         const recipe = RECIPE_BY_ID[plan.meals[idx].rid];
         const erased = [];
         for (const [n, recipeAmt] of Object.entries(recipe.uses)) {
-          const a = n === plan.target && targetAmt != null ? targetAmt : recipeAmt;
+          const a = amts && amts[n] != null ? amts[n] : recipeAmt;
           const it = findItem(n);
           if (!it) continue;
           it.amt = Math.max(0, it.amt - a);
@@ -1302,30 +1471,43 @@
         if (erased.length) msg = `${josa(erased.join(", "), "을", "를")} 다 먹고 지웠어요 ✓`;
         if (plan.meals.every((m) => m.done)) {
           state.plans = state.plans.filter((p) => p.id !== planId);
-          if (!findItem(plan.target))
-            msg = `계획 완료! ${josa(plan.target, "을", "를")} 끝까지 다 먹었어요 ✓`;
-          else {
-            msg = `계획 완료! ${josa(plan.target, "이", "가")} 조금 남았어요. 한 끼로 마무리할 메뉴를 골라보세요.`;
-            target = plan.target;
+          const names = plan.targets.map((t) => t.name);
+          const left = names.filter((n) => findItem(n));
+          if (!left.length) {
+            msg = `계획 완료! ${josa(names.join(", "), "을", "를")} 끝까지 다 먹었어요 ✓`;
+          } else {
+            msg = `계획 완료! ${josa(left.join(", "), "이", "가")} 조금 남았어요. 한 끼로 마무리할 메뉴를 골라보세요.`;
+            selected = left;
           }
         }
         save();
         toast(msg);
       }
 
-      function startPlan(name, plan) {
-        const item = findItem(name);
-        const labels = dayLabels(plan.combo.length, ddayOf(item.exp));
-        state.plans = state.plans.filter((p) => p.target !== name);
+      function startPlan(names, plan) {
+        const targets = names.map(findItem).filter(Boolean);
+        // 같은 재료를 다루던 예전 계획은 새 계획으로 바꿔요
+        state.plans = state.plans.filter((p) => !p.targets.some((t) => names.includes(t.name)));
         state.plans.push({
           id: newId(),
-          target: name,
-          startAmt: item.amt,
-          unit: item.unit,
-          meals: plan.combo.map((rc, i) => ({ rid: rc.id, when: labels[i], done: false })),
+          targets: targets.map((it) => ({
+            name: it.name,
+            startAmt: it.amt,
+            unit: it.unit,
+            scale: plan.perTarget.find((t) => t.name === it.name)?.scale ?? 1,
+          })),
+          // amts: 끼니마다 고른 재료를 넣기로 한 양 (남는 양을 배분한 결과)
+          meals: plan.combo.map((rc, i) => ({
+            rid: rc.id,
+            when: plan.labels[i],
+            amts: plan.amounts[i],
+            done: false,
+          })),
         });
         save();
-        toast(`좋아요! ${josa(name, "을", "를")} ${plan.combo.length}끼에 나눠 다 먹어볼게요`);
+        toast(
+          `좋아요! ${josa(names.join(", "), "을", "를")} ${plan.combo.length}끼에 나눠 다 먹어볼게요`,
+        );
       }
 
       /* ───── 6. 화면 그리기 ───── */
@@ -1357,7 +1539,7 @@
         <div class="story">
           <h1 id="h-fridge">일요일 밤, 냉장고 구석에서<br />물러진 애호박 반 개를 발견했다면</h1>
           <p>당신 잘못이 아니에요. 재료는 <strong>4인 가족 기준</strong>으로 팔고, 냉장고 안쪽은 잘 안 보이니까요.</p>
-          <p>냉장고 지우개는 곧 상할 재료를 <strong>딱 다 쓰는 2~3끼 메뉴</strong>를 골라드려요. 다 먹은 재료는 하나씩 지워요.</p>
+          <p>냉장고 지우개는 곧 상할 재료들을 <strong>기한 안에 함께 다 쓰는 메뉴</strong>를 짜드려요. 다 먹은 재료는 하나씩 지워요.</p>
           <div class="story-actions">
             <button class="btn" data-act="start-own">내 냉장고 채우기</button>
             <button class="btn ghost" data-act="start-sample">예시로 둘러보기</button>
@@ -1448,144 +1630,45 @@
           .filter((i) => i.d >= 0 && RECIPES.some((r) => r.uses[i.name]))
           .sort((a, b) => a.d - b.d);
 
-        // 진행 중인 계획
-        const active = state.plans
-          .map((p) => {
-            const it = findItem(p.target);
-            const left = it ? it.amt : 0;
-            const pct = Math.round(Math.min(1, Math.max(0, 1 - left / p.startAmt)) * 100);
-            const meals = p.meals
-              .map((m, idx) => {
-                const rc = RECIPE_BY_ID[m.rid];
-                const isSwap = swapping && swapping.plan === p.id && swapping.idx === idx;
-                const isConfirm = confirming && confirming.plan === p.id && confirming.idx === idx;
-                let swapRow = "";
-                if (isSwap) {
-                  const opts = swapOptions(p, idx);
-                  swapRow = `<li class="sub-row">${
-                    opts.length
-                      ? `<span class="sub-title">이 끼니 대신 먹을 메뉴</span><div class="chips">${opts
-                          .map(
-                            (o) =>
-                              `<button class="chip" data-act="swap-to" data-plan="${p.id}" data-idx="${idx}" data-rid="${o.rc.id}">${o.rc.name}<small>${fmtAmt(o.rc.uses[p.target], p.unit)} · ${o.rc.time}분</small></button>`,
-                          )
-                          .join("")}</div>`
-                      : `<span class="hint">지금 냉장고 재료로 바꿀 수 있는 메뉴가 없어요.</span>`
-                  }</li>`;
-                }
-                let confirmRow = "";
-                if (isConfirm) {
-                  confirmRow = `<li class="sub-row">
-                <span class="sub-title">${josa(p.target, "을", "를")} 얼마나 썼나요?</span>
-                <div class="confirm-line">
-                  <span class="stepper">
-                    <button data-act="used-dec" aria-label="덜 썼어요">−</button>
-                    <span>${fmtAmt(confirming.amt, p.unit)}</span>
-                    <button data-act="used-inc" aria-label="더 썼어요">+</button>
-                  </span>
-                  <button class="btn small" data-act="used-ok">확인</button>
-                  <button class="btn small ghost" data-act="used-cancel">취소</button>
-                </div>
-                <span class="hint">레시피 기준 양이에요. 실제로 쓴 만큼 고쳐주세요.</span>
-              </li>`;
-                }
-                return `<li class="meal todo-row ${m.done ? "done" : ""}">
-              <span class="meal-day">${m.when}</span>
-              <span><span class="meal-name">${rc.name}</span>
-                <span class="meal-sub">${rc.time}분 · ${p.target} ${fmtAmt(rc.uses[p.target], p.unit)}</span>
-                <details class="recipe"><summary>만드는 법</summary><ol>${rc.steps.map((s) => `<li>${s}</li>`).join("")}</ol></details>
-              </span>
-              ${
-                m.done
-                  ? `<span class="tag-ok">먹음 ✓</span>`
-                  : `<span class="meal-btns">
-                      <button class="btn small" data-act="meal-done" data-plan="${p.id}" data-idx="${idx}">다 먹었어요</button>
-                      <button class="btn small ghost" data-act="swap" data-plan="${p.id}" data-idx="${idx}" aria-expanded="${isSwap}">바꾸기</button>
-                    </span>`
-              }
-            </li>${confirmRow}${swapRow}`;
-              })
-              .join("");
-            return `<div class="card active plan">
-          <div class="plan-title">${esc(p.target)} 끝까지 먹기</div>
-          <div class="progress">
-            <div class="progress-label"><span>${it ? `${fmtAmt(left, p.unit)} 남음` : "다 먹고 지웠어요"}</span><span>${pct}%</span></div>
-            <div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
-          </div>
-          <ul class="meals">${meals}</ul>
-          <button class="btn small ghost" data-act="cancel-plan" data-plan="${p.id}">계획 그만두기</button>
-        </div>`;
-          })
-          .join("");
+        const active = state.plans.map(renderActivePlan).join("");
 
-        const inPlan = new Set(state.plans.map((p) => p.target));
+        // 진행 중인 계획에 없는 재료만 고를 수 있어요
+        const inPlan = new Set(state.plans.flatMap((p) => p.targets.map((t) => t.name)));
         const choices = live.filter((i) => !inPlan.has(i.name));
-        if (!target || !choices.some((i) => i.name === target)) {
-          const firstWithPlan = choices.find((i) => plansFor(i.name).length);
-          target = firstWithPlan ? firstWithPlan.name : choices[0]?.name || null;
-        }
+        const choiceNames = choices.map((i) => i.name);
+        if (selected === null || selected.some((n) => !choiceNames.includes(n)))
+          selected =
+            selected === null
+              ? defaultSelection(choices)
+              : selected.filter((n) => choiceNames.includes(n));
+        if (!selected.length && choices.length) selected = defaultSelection(choices);
 
         let picker = "";
         if (choices.length) {
           const chips = choices
-            .slice(0, 10)
+            .slice(0, 12)
             .map(
               (
                 i,
-              ) => `<button class="target" data-act="pick-target" data-name="${esc(i.name)}" aria-pressed="${i.name === target}">
-            <b>${esc(i.name)}</b><span class="dday ${ddayCls(i.d)}">${ddayLabel(i.d)}</span></button>`,
+              ) => `<button class="target" data-act="pick-target" data-name="${esc(i.name)}" aria-pressed="${selected.includes(i.name)}">
+                <b>${esc(i.name)}</b><span class="dday ${ddayCls(i.d)}">${ddayLabel(i.d)}</span></button>`,
             )
             .join("");
-          const item = findItem(target);
-          const allPlans = plansFor(target, 6);
+          const selTitle = selected.join(" · ");
+          const allPlans = plansFor(selected, 6);
           const plans = showMore ? allPlans : allPlans.slice(0, 3);
           const cards = plans.length
-            ? plans
-                .map((p, k) => {
-                  const labels = dayLabels(p.combo.length, ddayOf(item.exp));
-                  const meals = p.combo
-                    .map(
-                      (rc, i) => `<li class="meal"><span class="meal-day">${labels[i]}</span>
-                    <span><span class="meal-name">${rc.name}</span>
-                    <span class="meal-sub">${rc.time}분 · ${esc(target)} ${fmtAmt(rc.uses[target], item.unit)}${
-                      Object.keys(rc.uses).length > 1
-                        ? ` · ${Object.keys(rc.uses)
-                            .filter((n) => n !== target)
-                            .join(", ")}`
-                        : ""
-                    }</span></span></li>`,
-                    )
-                    .join("");
-                  const leftText = p.scrapMeal
-                    ? `<span class="tag-ok">${esc(target)} 남은 걸 다 넣어요</span>`
-                    : p.leftover > item.pack * 0.06
-                      ? `<span>${fmtAmt(p.leftover, item.unit)} 남아요</span>`
-                      : `<span class="tag-ok">${esc(target)} 딱 다 써요</span>`;
-                  const missText = p.missing.length
-                    ? `<span class="tag-warn">사야 할 것: ${p.missing.join(", ")}</span>`
-                    : `<span>있는 재료로 다 돼요</span>`;
-                  return `<div class="card plan">
-                <div class="plan-title">${p.combo.map((rc) => rc.name).join(" → ")}</div>
-                <div class="plan-sub">${
-                  p.scrapMeal
-                    ? `남은 ${esc(target)} ${fmtAmt(item.amt, item.unit)}, 한 끼로 마무리`
-                    : `${p.combo.length}끼로 ${esc(target)} ${fmtAmt(item.amt, item.unit)} 다 먹기`
-                } · 총 ${p.time}분</div>
-                <ul class="meals">${meals}</ul>
-                <div class="plan-foot">${leftText}${missText}${p.urgentBonus > 0.3 ? `<span>곧 상할 다른 재료도 같이 써요</span>` : ""}</div>
-                <button class="btn" data-act="start-plan" data-k="${k}">이 계획으로 할게요</button>
-              </div>`;
-                })
-                .join("")
-            : `<div class="card empty">${esc(josa(target, "을", "를"))} 다 쓰는 계획을 찾지 못했어요. 함께 쓸 재료를 조금 더 넣어보세요.</div>`;
+            ? plans.map((p, k) => renderPlanCard(p, k)).join("")
+            : `<div class="card empty">${esc(josa(selected.join(", "), "을", "를"))} 기한 안에 다 쓰는 계획을 찾지 못했어요.<br />재료를 하나씩 따로 고르거나, 함께 쓸 재료를 더 넣어보세요.</div>`;
 
           picker = `
         <div>
-          <div class="sec-head"><h2>어떤 재료부터 지울까요?</h2></div>
-          <div class="targets" role="group" aria-label="재료 고르기">${chips}</div>
+          <div class="sec-head"><h2>어떤 재료를 함께 지울까요?</h2><small>최대 ${MAX_TARGETS}개</small></div>
+          <div class="targets" role="group" aria-label="함께 지울 재료 고르기">${chips}</div>
+          <p class="hint" style="margin-top:6px">2일 안에 상하는 재료를 미리 골라뒀어요. 눌러서 빼거나 더할 수 있어요.</p>
         </div>
         <div>
-          <div class="sec-head"><h2>${esc(target)} 다 먹는 계획 고르기</h2><small>${plans.length}가지</small></div>
+          <div class="sec-head"><h2>${esc(selTitle)} 다 먹는 계획</h2><small>${plans.length}가지</small></div>
           <div class="plans">${cards}</div>
           ${
             allPlans.length > 3
@@ -1607,7 +1690,7 @@
       ${sampleBanner()}
       <div>
         <h1 id="h-today">오늘 뭐 먹지?</h1>
-        <p class="lede">곧 상할 재료를 고르면, 그 재료를 딱 다 쓰는 메뉴를 짜드려요.</p>
+        <p class="lede">곧 상할 재료들을 고르면, 각자의 기한 안에 함께 다 쓰는 메뉴를 짜드려요.</p>
       </div>
       ${active ? `<div class="plans">${active}</div>` : ""}
       ${expiredNote}
@@ -1617,6 +1700,140 @@
           ? ""
           : `<div class="card empty">냉장고에 재료를 넣으면 여기서 메뉴를 골라드려요.<br /><button class="btn small" style="margin-top:10px" data-act="go-fridge">재료 넣으러 가기</button></div>`)
       }`;
+      }
+
+      // 고를 수 있는 계획 카드 한 장
+      function renderPlanCard(p, k) {
+        const meals = p.combo
+          .map((rc, i) => {
+            const others = Object.keys(rc.uses).filter(
+              (n) => !p.perTarget.some((t) => t.name === n),
+            );
+            return `<li class="meal"><span class="meal-day">${p.labels[i]}</span>
+              <span><span class="meal-name">${rc.name}</span>
+              <span class="meal-sub">${rc.time}분 · ${targetUsage(rc, p.perTarget, p.amounts[i])}${others.length ? ` · ${others.join(", ")}` : ""}</span></span></li>`;
+          })
+          .join("");
+        const sub = p.scrapMeal
+          ? `남은 ${p.perTarget[0].name} ${fmtAmt(p.perTarget[0].amt, p.perTarget[0].unit)}, 한 끼로 마무리`
+          : `${p.combo.length}끼로 ${p.perTarget.map((t) => `${t.name} ${fmtAmt(t.amt, t.unit)}`).join(" · ")} 다 먹기`;
+        const results = p.perTarget
+          .map((t) => {
+            if (p.scrapMeal) return `<span class="tag-ok">${esc(t.name)} 남은 걸 다 넣어요</span>`;
+            if (t.left > 0) return `<span>${esc(t.name)} ${fmtAmt(t.left, t.unit)} 남아요</span>`;
+            const how =
+              t.scale > 1.001 || t.extra > 0
+                ? " · 끼니마다 조금씩 더 넣어요"
+                : t.scale < 0.999
+                  ? " · 끼니마다 조금씩 덜 넣어요"
+                  : "";
+            return `<span class="tag-ok">${esc(t.name)} 딱 다 써요${how}</span>`;
+          })
+          .join("");
+        const missText = p.missing.length
+          ? `<span class="tag-warn">사야 할 것: ${p.missing.join(", ")}</span>`
+          : `<span>있는 재료로 다 돼요</span>`;
+        return `<div class="card plan">
+          <div class="plan-title">${p.combo.map((rc) => rc.name).join(" → ")}</div>
+          <div class="plan-sub">${sub} · 총 ${p.time}분</div>
+          <ul class="meals">${meals}</ul>
+          <div class="plan-foot">${results}${missText}${p.urgentBonus > 0.3 ? `<span>곧 상할 다른 재료도 같이 써요</span>` : ""}</div>
+          <button class="btn" data-act="start-plan" data-k="${k}">이 계획으로 할게요</button>
+        </div>`;
+      }
+
+      // 진행 중인 계획 카드
+      function renderActivePlan(p) {
+        // 재료마다 얼마나 먹었는지
+        const progress = p.targets.map((t) => {
+          const it = findItem(t.name);
+          const left = it ? it.amt : 0;
+          const pct = Math.round(Math.min(1, Math.max(0, 1 - left / t.startAmt)) * 100);
+          return { ...t, left, pct, gone: !it };
+        });
+        const total = Math.round(progress.reduce((s, t) => s + t.pct, 0) / progress.length);
+        const bars = progress
+          .map(
+            (t) => `<div class="progress">
+              <div class="progress-label"><span><b>${esc(t.name)}</b> · ${t.gone ? "다 먹고 지웠어요 ✓" : `${fmtAmt(t.left, t.unit)} 남음`}</span><span>${t.pct}%</span></div>
+              <div class="bar" role="progressbar" aria-label="${esc(t.name)} 먹은 비율" aria-valuenow="${t.pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${t.pct}%"></i></div>
+            </div>`,
+          )
+          .join("");
+
+        const meals = p.meals
+          .map((m, idx) => {
+            const rc = RECIPE_BY_ID[m.rid];
+            const isSwap = swapping && swapping.plan === p.id && swapping.idx === idx;
+            const isConfirm = confirming && confirming.plan === p.id && confirming.idx === idx;
+
+            let swapRow = "";
+            if (isSwap) {
+              const opts = swapOptions(p, idx);
+              swapRow = `<li class="sub-row">${
+                opts.length
+                  ? `<span class="sub-title">이 끼니 대신 먹을 메뉴</span><div class="chips">${opts
+                      .map(
+                        (o) =>
+                          `<button class="chip" data-act="swap-to" data-plan="${p.id}" data-idx="${idx}" data-rid="${o.rc.id}">${o.rc.name}<small>${targetUsage(o.rc, p.targets)} · ${o.rc.time}분</small></button>`,
+                      )
+                      .join("")}</div>`
+                  : `<span class="hint">지금 냉장고 재료로 바꿀 수 있는 메뉴가 없어요.</span>`
+              }</li>`;
+            }
+
+            let confirmRow = "";
+            if (isConfirm) {
+              const lines = Object.entries(confirming.amts)
+                .map(([n, a]) => {
+                  const unit = info(n).unit;
+                  const last = confirming.last.includes(n);
+                  return `<div class="confirm-line">
+                    <span class="confirm-name">${esc(n)}${last ? `<small> 남은 거 전부</small>` : ""}</span>
+                    <span class="stepper">
+                      <button data-act="used-dec" data-name="${esc(n)}" aria-label="${esc(n)} 덜 썼어요">−</button>
+                      <span>${fmtPlanned(n, rc.uses[n], a)}</span>
+                      <button data-act="used-inc" data-name="${esc(n)}" aria-label="${esc(n)} 더 썼어요">+</button>
+                    </span>
+                  </div>`;
+                })
+                .join("");
+              confirmRow = `<li class="sub-row">
+                <span class="sub-title">얼마나 썼나요?</span>
+                ${lines}
+                <div class="confirm-line">
+                  <button class="btn small" data-act="used-ok">확인</button>
+                  <button class="btn small ghost" data-act="used-cancel">취소</button>
+                </div>
+                <span class="hint">${confirming.last.length ? "마지막 끼니라 남은 양을 모두 넣었어요. " : "계획한 양이에요. "}실제로 쓴 만큼 고쳐주세요.</span>
+              </li>`;
+            }
+
+            return `<li class="meal todo-row ${m.done ? "done" : ""}">
+              <span class="meal-day">${m.when}</span>
+              <span><span class="meal-name">${rc.name}</span>
+                <span class="meal-sub">${rc.time}분 · ${targetUsage(rc, p.targets, m.amts)}</span>
+                <details class="recipe"><summary>만드는 법</summary><ol>${rc.steps.map((s) => `<li>${s}</li>`).join("")}</ol></details>
+              </span>
+              ${
+                m.done
+                  ? `<span class="tag-ok">먹음 ✓</span>`
+                  : `<span class="meal-btns">
+                      <button class="btn small" data-act="meal-done" data-plan="${p.id}" data-idx="${idx}">다 먹었어요</button>
+                      <button class="btn small ghost" data-act="swap" data-plan="${p.id}" data-idx="${idx}" aria-expanded="${isSwap}">바꾸기</button>
+                    </span>`
+              }
+            </li>${confirmRow}${swapRow}`;
+          })
+          .join("");
+
+        return `<div class="card active plan">
+          <div class="plan-title">${esc(p.targets.map((t) => t.name).join(" · "))} 끝까지 먹기</div>
+          <div class="plan-sub">전체 ${total}% 먹음</div>
+          ${bars}
+          <ul class="meals">${meals}</ul>
+          <button class="btn small ghost" data-act="cancel-plan" data-plan="${p.id}">계획 그만두기</button>
+        </div>`;
       }
 
       function renderRecord() {
@@ -1727,7 +1944,20 @@
           eraseItem(item, "thrown");
           toast(`${josa(item.name, "은", "는")} 버린 걸로 기록했어요`);
         } else if (act === "pick-target") {
-          target = b.dataset.name;
+          // 함께 지울 재료를 더하거나 빼요
+          const name = b.dataset.name;
+          if (selected.includes(name)) {
+            if (selected.length === 1) {
+              toast("재료를 하나 이상 골라주세요");
+              return;
+            }
+            selected = selected.filter((n) => n !== name);
+          } else if (selected.length >= MAX_TARGETS) {
+            toast(`한 번에 ${MAX_TARGETS}개까지 함께 고를 수 있어요`);
+            return;
+          } else {
+            selected = [...selected, name];
+          }
           showMore = false;
         } else if (act === "more-plans") {
           showMore = !showMore;
@@ -1742,35 +1972,61 @@
             const meal = plan.meals[Number(b.dataset.idx)];
             const from = RECIPE_BY_ID[meal.rid].name;
             meal.rid = b.dataset.rid;
+            // 바꾼 메뉴도 이 계획의 배분 비율대로 양을 잡아요
+            const rc = RECIPE_BY_ID[meal.rid];
+            meal.amts = {};
+            for (const t of plan.targets)
+              if (rc.uses[t.name])
+                meal.amts[t.name] = rc.uses[t.name] * (isCountable(t.name) ? 1 : t.scale || 1);
             toast(`${from} 대신 ${josa(RECIPE_BY_ID[meal.rid].name, "으로", "로")} 바꿨어요`);
           }
           swapping = null;
         } else if (act === "used-dec" || act === "used-inc") {
-          const plan = state.plans.find((p) => p.id === confirming?.plan);
-          if (plan) {
-            const step =
-              info(plan.target).step /
-              (info(plan.target).unit === "g" || info(plan.target).unit === "ml" ? 2 : 1);
-            confirming.amt = Math.max(0, confirming.amt + (act === "used-inc" ? step : -step));
+          const n = b.dataset.name;
+          if (confirming && n in confirming.amts) {
+            const i = info(n);
+            const step = i.unit === "g" || i.unit === "ml" ? i.step / 2 : i.step;
+            confirming.amts[n] = Math.max(
+              0,
+              confirming.amts[n] + (act === "used-inc" ? step : -step),
+            );
           }
         } else if (act === "used-ok") {
-          if (confirming) finishMeal(confirming.plan, confirming.idx, confirming.amt);
+          if (confirming) finishMeal(confirming.plan, confirming.idx, confirming.amts);
           confirming = null;
         } else if (act === "used-cancel") {
           confirming = null;
         } else if (act === "start-plan") {
-          const p = plansFor(target, 6)[Number(b.dataset.k)];
-          if (p) startPlan(target, p);
+          const p = plansFor(selected, 6)[Number(b.dataset.k)];
+          if (p) startPlan(selected.slice(), p);
+          selected = null;
           showMore = false;
         } else if (act === "meal-done") {
+          // 이 끼니가 쓰는 '고른 재료'의 양을 확인받아요
           const plan = state.plans.find((p) => p.id === b.dataset.plan);
           const idx = Number(b.dataset.idx);
-          if (plan)
-            confirming = {
-              plan: plan.id,
-              idx,
-              amt: RECIPE_BY_ID[plan.meals[idx].rid].uses[plan.target],
-            };
+          if (plan) {
+            const meal = plan.meals[idx];
+            const rc = RECIPE_BY_ID[meal.rid];
+            const amts = {};
+            const last = [];
+            for (const t of plan.targets) {
+              if (!rc.uses[t.name]) continue;
+              const planned = meal.amts?.[t.name] ?? rc.uses[t.name];
+              const have = findItem(t.name)?.amt ?? 0;
+              // 이 재료를 쓰는 남은 끼니가 이번이 마지막이면, 남은 양을 전부 넣는 걸 기본으로 해요
+              const isLast = !plan.meals.some(
+                (m, j) => j !== idx && !m.done && RECIPE_BY_ID[m.rid].uses[t.name],
+              );
+              if (isLast && have > 0 && have <= planned * 1.5) {
+                amts[t.name] = have;
+                last.push(t.name);
+              } else {
+                amts[t.name] = Math.min(planned, have || planned);
+              }
+            }
+            confirming = { plan: plan.id, idx, amts, last };
+          }
           swapping = null;
         } else if (act === "cancel-plan") {
           state.plans = state.plans.filter((p) => p.id !== b.dataset.plan);
