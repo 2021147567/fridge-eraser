@@ -242,7 +242,162 @@
         color: var(--chili);
       }
 
-      /* ── 첫 화면 이야기 ── */
+      /* ── 첫 화면: 문제 환기 → 원인 → 해결 → 걱정 해소 ── */
+      .intro-hero {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding-top: 4px;
+      }
+      .eyebrow {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        color: var(--accent);
+      }
+      .intro-hero h1 {
+        font-size: 31px;
+      }
+      .found {
+        list-style: none;
+        margin: 0;
+        padding: 6px 14px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+      }
+      .found li {
+        display: grid;
+        grid-template-columns: 76px minmax(0, 1fr);
+        gap: 4px 12px;
+        align-items: center;
+        padding: 10px 0;
+      }
+      .found li + li {
+        border-top: 1px dashed var(--line);
+      }
+      .found .what {
+        font-weight: 600;
+      }
+      .found small {
+        grid-column: 2;
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: -4px;
+      }
+      .punch {
+        margin: 0;
+        font-family: var(--display);
+        font-size: 21px;
+        line-height: 1.3;
+      }
+      .skip {
+        align-self: flex-start;
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 14.5px;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .causes {
+        list-style: none;
+        margin: 10px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .causes li {
+        background: var(--sunk);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 14.5px;
+        color: var(--muted);
+      }
+      .causes b {
+        display: block;
+        color: var(--ink);
+        font-size: 15.5px;
+      }
+      .steps {
+        margin: 12px 0 16px;
+        padding: 0;
+        list-style: none;
+        counter-reset: step;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .steps li {
+        counter-increment: step;
+        display: grid;
+        grid-template-columns: 30px minmax(0, 1fr);
+        gap: 2px 10px;
+      }
+      .steps li::before {
+        content: counter(step);
+        grid-row: span 2;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: var(--on-accent);
+        font-weight: 600;
+        font-size: 14px;
+        display: grid;
+        place-items: center;
+      }
+      .steps b {
+        font-size: 15.5px;
+      }
+      .steps span {
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+      .faq h2 {
+        margin-bottom: 8px;
+      }
+      .faq details {
+        border-top: 1px solid var(--line);
+        padding: 12px 0;
+      }
+      .faq details:last-of-type {
+        border-bottom: 1px solid var(--line);
+      }
+      .faq summary {
+        cursor: pointer;
+        font-weight: 600;
+        list-style: none;
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .faq summary::-webkit-details-marker {
+        display: none;
+      }
+      .faq summary::after {
+        content: "+";
+        flex: none;
+        color: var(--accent);
+        font-size: 18px;
+        line-height: 1.3;
+      }
+      .faq details[open] summary::after {
+        content: "−";
+      }
+      .faq details p {
+        margin: 8px 0 0;
+        color: var(--muted);
+        font-size: 14.5px;
+      }
+      .intro-link {
+        align-self: center;
+      }
+
       .story {
         background: var(--surface);
         border: 1px solid var(--line);
@@ -1163,6 +1318,7 @@
       let openItem = null; // 냉장고에서 펼친 재료 id
       let selected = null; // 오늘 뭐 먹지에서 함께 지우려고 고른 재료 이름들 (null이면 자동으로 고름)
       let showMore = false; // 계획을 더 많이 볼지
+      let showIntro = false; // 이미 시작한 사용자가 서비스 소개를 다시 보는 중인지
       let swapping = null; // { plan, idx } 바꿀 끼니
       let confirming = null; // { plan, idx, amts: { 재료: 쓴 양 } } 쓴 양 확인 중인 끼니
 
@@ -1532,19 +1688,83 @@
     </div>`;
       }
 
+      // 첫 화면: 문제 환기 → 원인(사용자 탓이 아님) → 해결 방법 → 시작 → 걱정 해소
+      // 처음 방문할 때만 보이고, 다시 보려면 기록 화면의 "서비스 소개 다시 보기"를 눌러요
+      function renderIntro() {
+        const actions = state.started
+          ? `<button class="btn wide" data-act="close-intro">내 냉장고로 돌아가기</button>`
+          : `<div class="story-actions">
+              <button class="btn" data-act="start-own">내 냉장고 채우기</button>
+              <button class="btn ghost" data-act="start-sample">예시로 둘러보기</button>
+            </div>`;
+        const faq = [
+          [
+            "재료를 일일이 입력하기 귀찮지 않나요?",
+            "자주 사는 재료는 한 번 누르면 한 팩 양과 소비기한까지 들어가요. 직접 입력할 때도 소비기한은 비워두면 알아서 잡아요.",
+          ],
+          [
+            "요리를 잘 못하거나 시간이 없어요.",
+            "모든 메뉴가 1인분이고, 메뉴마다 조리 시간이 보여요. 15~20분짜리 간단한 메뉴가 대부분이에요.",
+          ],
+          [
+            "레시피대로 정확히 못 넣으면요?",
+            "다 먹은 뒤 실제로 쓴 양만 고치면 돼요. 남은 양에 맞춰 다음 끼니가 알아서 맞춰지고, 마지막 끼니에 남은 걸 모두 넣어요.",
+          ],
+          [
+            "계획대로 못 먹는 날도 있을 텐데요.",
+            "한 끼만 비슷한 양을 쓰는 다른 메뉴로 바꾸거나, 계획을 그만두고 새로 짤 수 있어요.",
+          ],
+          [
+            "내 냉장고 정보는 어디에 저장되나요?",
+            "지금 쓰는 기기의 브라우저에만 저장되고, 어디로도 보내지 않아요.",
+          ],
+        ]
+          .map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`)
+          .join("");
+
+        return `
+        <section class="intro-hero" aria-labelledby="h-fridge">
+          <p class="eyebrow">혼자 사는 사람의 냉장고</p>
+          <h1 id="h-fridge">일요일 밤, 냉장고 구석에서<br />이런 걸 발견한 적 있나요?</h1>
+          <ul class="found" aria-label="냉장고에서 발견한 재료">
+            <li><span class="dday bad">3일 지남</span><span class="what">두부 반 모</span><small>찌개 한 번 끓이고 남은 것</small></li>
+            <li><span class="dday bad">2일 지남</span><span class="what">애호박 반 개</span><small>전 한 번 부치고 남은 것</small></li>
+            <li><span class="dday bad">4일 지남</span><span class="what">생크림 150ml</span><small>파스타 한 번 해 먹고 남은 것</small></li>
+          </ul>
+          <p class="punch">결국 전부 음식물 쓰레기봉투로 들어갔어요.</p>
+          ${state.started ? "" : `<button class="skip" data-act="start-sample">설명 건너뛰고 바로 써보기 →</button>`}
+        </section>
+
+        <section class="card">
+          <h2>당신 잘못이 아니에요</h2>
+          <p class="lede">1인 가구는 전체 가구의 약 36%(2024년)인데, 재료는 여전히 여러 명이 먹는 양으로 팔아요.</p>
+          <ul class="causes">
+            <li><b>소포장은 비싸요</b>그래서 결국 일반 용량을 사게 돼요.</li>
+            <li><b>혼자 먹기엔 양이 많아요</b>한 번 요리하면 반씩 남아요.</li>
+            <li><b>냉장고 안쪽은 안 보여요</b>남은 재료를 잊어버리고, 있는 걸 또 사요.</li>
+          </ul>
+        </section>
+
+        <section class="card">
+          <h2>냉장고 지우개는 끝까지 다 먹게 도와줘요</h2>
+          <ol class="steps">
+            <li><b>곧 상할 재료를 골라요</b><span>예: 두부 1모, 돼지고기 300g · 둘 다 내일까지</span></li>
+            <li><b>함께 다 쓰는 끼니 계획을 받아요</b><span>두부조림 → 마파두부덮밥 → 애호박 고추장덮밥 → 제육볶음</span></li>
+            <li><b>먹을 때마다 지워요</b><span>남는 양은 끼니마다 나눠 넣어서, 계획을 마치면 두 재료 모두 0이 돼요.</span></li>
+          </ol>
+          ${actions}
+        </section>
+
+        <section class="card faq" aria-labelledby="h-faq">
+          <h2 id="h-faq">이런 게 걱정되나요?</h2>
+          ${faq}
+        </section>`;
+      }
+
       function renderFridge() {
         const v = byId("view-fridge");
-        if (!state.started) {
-          v.innerHTML = `
-        <div class="story">
-          <h1 id="h-fridge">일요일 밤, 냉장고 구석에서<br />물러진 애호박 반 개를 발견했다면</h1>
-          <p>당신 잘못이 아니에요. 재료는 <strong>4인 가족 기준</strong>으로 팔고, 냉장고 안쪽은 잘 안 보이니까요.</p>
-          <p>냉장고 지우개는 곧 상할 재료들을 <strong>기한 안에 함께 다 쓰는 메뉴</strong>를 짜드려요. 다 먹은 재료는 하나씩 지워요.</p>
-          <div class="story-actions">
-            <button class="btn" data-act="start-own">내 냉장고 채우기</button>
-            <button class="btn ghost" data-act="start-sample">예시로 둘러보기</button>
-          </div>
-        </div>`;
+        if (!state.started || showIntro) {
+          v.innerHTML = renderIntro();
           return;
         }
 
@@ -1888,7 +2108,8 @@
       <div class="card">
         <div class="sec-head"><h2>지운 재료</h2></div>
         ${list ? `<ul class="log">${list}</ul>` : `<p class="hint">다 먹은 재료가 여기에 쌓여요.</p>`}
-      </div>`;
+      </div>
+      <button class="btn ghost small intro-link" data-act="show-intro">서비스 소개 다시 보기</button>`;
       }
 
       let toastTimer;
@@ -1915,12 +2136,20 @@
         const act = b.dataset.act;
         const item = b.dataset.id ? state.items.find((i) => i.id === b.dataset.id) : null;
 
-        if (act === "start-own") {
+        if (act === "show-intro") {
+          showIntro = true;
+          tab = "fridge";
+          window.scrollTo(0, 0);
+        } else if (act === "close-intro") {
+          showIntro = false;
+          window.scrollTo(0, 0);
+        } else if (act === "start-own") {
           state = emptyState();
           state.started = true;
           tab = "fridge";
         } else if (act === "start-sample") {
           state = sampleState();
+          window.scrollTo(0, 0);
         } else if (act === "go-today") {
           tab = "today";
         } else if (act === "go-fridge") {
