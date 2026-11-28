@@ -821,6 +821,107 @@
       }
 
       /* ── 알림 ── */
+      /* ── 다시 들어올 때 잠깐 보이는 시작 화면 ── */
+      .splash {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        background: var(--bg);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        padding: max(24px, env(safe-area-inset-top, 0px)) max(24px, env(safe-area-inset-right, 0px))
+          max(24px, env(safe-area-inset-bottom, 0px)) max(24px, env(safe-area-inset-left, 0px));
+        transition: opacity 0.35s ease;
+        cursor: pointer;
+      }
+      .splash.leave {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .splash-logo {
+        width: 64px;
+        height: 64px;
+      }
+      .splash-name {
+        font-family: var(--display);
+        font-size: 30px;
+        line-height: 1;
+      }
+      .splash-name span {
+        color: var(--accent);
+      }
+      .splash-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 17px;
+        color: var(--muted);
+      }
+      .splash-list li {
+        position: relative;
+        width: max-content;
+        margin: 0 auto;
+      }
+      /* 지우개가 지나가듯 줄이 그어져요 */
+      .splash-list li::after {
+        content: "";
+        position: absolute;
+        left: -4px;
+        right: -4px;
+        top: calc(50% - 3px);
+        height: 3px;
+        border-radius: 2px;
+        background: var(--accent);
+        transform: scaleX(0);
+        transform-origin: left;
+        animation: erase 0.35s ease forwards;
+      }
+      .splash-list li:nth-child(1)::after {
+        animation-delay: 0.25s;
+      }
+      .splash-list li:nth-child(2)::after {
+        animation-delay: 0.55s;
+      }
+      .splash-list li:nth-child(3)::after {
+        animation-delay: 0.85s;
+      }
+      @keyframes erase {
+        to {
+          transform: scaleX(1);
+        }
+      }
+      .splash-msg {
+        margin: 0;
+        font-weight: 600;
+        text-align: center;
+        opacity: 0;
+        animation: appear 0.3s ease 1.15s forwards;
+      }
+      @keyframes appear {
+        to {
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .splash-list li::after {
+          animation: none;
+          transform: scaleX(1);
+        }
+        .splash-msg {
+          animation: none;
+          opacity: 1;
+        }
+        .splash {
+          transition: none;
+        }
+      }
+
       .toast {
         position: fixed;
         left: 50%;
@@ -966,6 +1067,60 @@
       </div>
     </nav>
     <div class="toast" id="toast" role="status" hidden></div>
+
+    <!-- 다시 들어올 때 잠깐 보이는 시작 화면 (누르면 바로 넘어가요) -->
+    <div class="splash" id="splash" hidden>
+      <svg class="splash-logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="var(--accent-soft)" />
+        <rect
+          x="7"
+          y="3.5"
+          width="15"
+          height="25"
+          rx="2.6"
+          fill="var(--surface)"
+          stroke="var(--accent)"
+          stroke-width="1.8"
+        />
+        <line x1="7" y1="11.5" x2="22" y2="11.5" stroke="var(--accent)" stroke-width="1.8" />
+        <line
+          x1="10"
+          y1="6.5"
+          x2="10"
+          y2="8.8"
+          stroke="var(--accent)"
+          stroke-width="1.8"
+          stroke-linecap="round"
+        />
+        <line
+          x1="10"
+          y1="14.5"
+          x2="10"
+          y2="18.5"
+          stroke="var(--accent)"
+          stroke-width="1.8"
+          stroke-linecap="round"
+        />
+        <path
+          d="M11.5 25.5 L21 16"
+          stroke="var(--accent)"
+          stroke-opacity=".2"
+          stroke-width="4.4"
+          stroke-linecap="round"
+        />
+        <g transform="translate(24.2 12.6) rotate(-45)">
+          <rect x="-6" y="-3.2" width="12" height="6.4" rx="1.6" fill="var(--rubber)" />
+          <rect x="-1" y="-3.2" width="7" height="6.4" rx="1.6" fill="var(--accent)" />
+        </g>
+      </svg>
+      <div class="splash-name">냉장고 <span>지우개</span></div>
+      <ul class="splash-list" aria-hidden="true">
+        <li>두부 반 모</li>
+        <li>애호박 반 개</li>
+        <li>생크림 150ml</li>
+      </ul>
+      <p class="splash-msg" id="splashMsg"></p>
+    </div>
 
     <script>
       /*
@@ -2280,7 +2435,34 @@
         render();
       });
 
+      // 시작 화면: 이미 시작한 사용자가 다시 들어오면 잠깐 보여주고 자동으로 넘어가요
+      function showSplash() {
+        const el = byId("splash");
+        const urgent = state.items.filter((i) => {
+          const d = ddayOf(i.exp);
+          return d >= 0 && d <= 2;
+        }).length;
+        byId("splashMsg").textContent = state.plans.length
+          ? "진행 중인 계획을 이어서 끝까지 먹어볼까요?"
+          : urgent
+            ? `오늘 곧 상할 재료 ${urgent}개, 끝까지 다 먹어볼까요?`
+            : "오늘도 산 재료, 끝까지 다 먹어요.";
+        el.hidden = false;
+        const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        let done = false;
+        const leave = () => {
+          if (done) return;
+          done = true;
+          el.classList.add("leave");
+          setTimeout(() => (el.hidden = true), reduce ? 0 : 350);
+        };
+        setTimeout(leave, reduce ? 900 : 1700);
+        el.addEventListener("click", leave);
+        document.addEventListener("keydown", leave, { once: true });
+      }
+
       render();
+      if (state.started) showSplash();
     </script>
   </body>
 </html>
