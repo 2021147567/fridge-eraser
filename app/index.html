@@ -420,6 +420,72 @@
         gap: 8px;
       }
 
+      /* ── 냉장고 화면 맨 위: 지금 할 일 ── */
+      .now {
+        border: 2px solid var(--accent);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .now.calm {
+        border: 1px solid var(--line);
+      }
+      .now.alert {
+        border-color: var(--chili);
+      }
+      .now-label {
+        font-size: 12.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        color: var(--accent);
+      }
+      .now.alert .now-label {
+        color: var(--chili);
+      }
+      .now-title {
+        font-family: var(--display);
+        font-size: 22px;
+        line-height: 1.25;
+      }
+      .now-next {
+        background: var(--sunk);
+        border-radius: 10px;
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+      }
+      .now-next small {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .now-next b {
+        font-size: 16.5px;
+      }
+      .now-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .now-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: var(--sunk);
+        border-radius: 999px;
+        padding: 4px 6px 4px 12px;
+        font-weight: 600;
+        font-size: 14.5px;
+      }
+      .now-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .now-more {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
       /* ── 냉장고 목록 ── */
       .items {
         list-style: none;
@@ -1474,6 +1540,7 @@
       let selected = null; // 오늘 뭐 먹지에서 함께 지우려고 고른 재료 이름들 (null이면 자동으로 고름)
       let showMore = false; // 계획을 더 많이 볼지
       let showIntro = false; // 이미 시작한 사용자가 서비스 소개를 다시 보는 중인지
+      let scrollTarget = null; // 다시 그린 뒤 화면에 보이게 할 요소
       let swapping = null; // { plan, idx } 바꿀 끼니
       let confirming = null; // { plan, idx, amts: { 재료: 쓴 양 } } 쓴 양 확인 중인 끼니
 
@@ -1916,6 +1983,114 @@
         </section>`;
       }
 
+      // 냉장고 화면 맨 위 "지금 할 일": 가장 급한 한 가지만 보여줘요
+      // 1) 진행 중인 계획의 다음 끼니  2) 2일 안에 상하는 재료  3) 소비기한 지난 재료  4) 급한 게 없을 때
+      function renderNow(items) {
+        // 1) 진행 중인 계획: 다음 끼니가 있는 계획 중 첫 번째
+        const active = state.plans
+          .map((p) => ({ p, idx: p.meals.findIndex((m) => !m.done) }))
+          .filter((x) => x.idx >= 0);
+        if (active.length) {
+          const { p, idx } = active[0];
+          const meal = p.meals[idx];
+          const rc = RECIPE_BY_ID[meal.rid];
+          const pcts = p.targets.map((t) => {
+            const it = findItem(t.name);
+            return Math.min(1, Math.max(0, 1 - (it ? it.amt : 0) / t.startAmt));
+          });
+          const pct = Math.round((pcts.reduce((a, b) => a + b, 0) / pcts.length) * 100);
+          return `<section class="card now" aria-label="지금 할 일">
+            <span class="now-label">지금 할 일</span>
+            <div class="now-title">${esc(p.targets.map((t) => t.name).join(" · "))} 끝까지 먹기</div>
+            <div class="progress">
+              <div class="progress-label"><span>${p.meals.filter((m) => m.done).length}/${p.meals.length}끼 먹음</span><span>${pct}%</span></div>
+              <div class="bar" role="progressbar" aria-label="계획 진행률" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
+            </div>
+            <div class="now-next">
+              <small>다음 끼니 · ${meal.when}</small>
+              <b>${rc.name}</b>
+              <small>${rc.time}분 · ${targetUsage(rc, p.targets, meal.amts)}</small>
+            </div>
+            <div class="now-actions">
+              <button class="btn" data-act="now-meal-done" data-plan="${p.id}" data-idx="${idx}">다 먹었어요</button>
+              <button class="btn ghost" data-act="go-today">계획 보기</button>
+            </div>
+            ${active.length > 1 ? `<span class="now-more">진행 중인 계획이 ${active.length - 1}개 더 있어요</span>` : ""}
+          </section>`;
+        }
+
+        // 2) 계획은 없고 2일 안에 상하는 재료가 있을 때
+        const soon = items.filter(
+          (i) => i.d >= 0 && i.d <= 2 && RECIPES.some((r) => r.uses[i.name]),
+        );
+        if (soon.length) {
+          const chips = soon
+            .slice(0, 6)
+            .map(
+              (i) =>
+                `<span class="now-chip">${esc(i.name)}<span class="dday ${ddayCls(i.d)}">${ddayLabel(i.d)}</span></span>`,
+            )
+            .join("");
+          return `<section class="card now" aria-label="지금 할 일">
+            <span class="now-label">지금 할 일</span>
+            <div class="now-title">곧 상할 재료 ${soon.length}개, 함께 다 먹어요</div>
+            <div class="now-chips">${chips}</div>
+            <div class="now-actions">
+              <button class="btn" data-act="now-plan">함께 다 쓰는 계획 보기</button>
+            </div>
+          </section>`;
+        }
+
+        // 3) 소비기한이 지난 재료가 있을 때
+        const expired = items.filter((i) => i.d < 0);
+        if (expired.length) {
+          return `<section class="card now alert" aria-label="지금 할 일">
+            <span class="now-label">확인이 필요해요</span>
+            <div class="now-title">소비기한이 지난 재료 ${expired.length}개</div>
+            <p class="hint">${expired.map((i) => esc(i.name)).join(", ")} — 상태를 확인하고 다 먹었는지, 버렸는지 정리해 주세요.</p>
+            <div class="now-actions">
+              <button class="btn ghost" data-act="now-expired" data-id="${expired[0].id}">확인하기</button>
+            </div>
+          </section>`;
+        }
+
+        // 4) 급한 게 없을 때
+        const { rate } = weekStats();
+        return `<section class="card now calm" aria-label="지금 할 일">
+          <span class="now-label">지금 할 일</span>
+          <div class="now-title">급한 재료가 없어요</div>
+          <p class="hint">${rate === null ? "장 본 재료를 넣어두면, 상하기 전에 다 먹을 수 있게 알려드릴게요." : `이번 주 지움률 ${rate}% · 지금처럼 끝까지 먹어요.`}</p>
+        </section>`;
+      }
+
+      // 끼니의 "얼마나 썼나요?" 확인 창을 열어요. 고른 재료마다 계획한 양을 기본값으로 하고,
+      // 그 재료를 쓰는 마지막 끼니면 남은 양 전부를 기본값으로 해요
+      function openMealConfirm(planId, idx) {
+        const plan = state.plans.find((p) => p.id === planId);
+        if (plan) {
+          const meal = plan.meals[idx];
+          const rc = RECIPE_BY_ID[meal.rid];
+          const amts = {};
+          const last = [];
+          for (const t of plan.targets) {
+            if (!rc.uses[t.name]) continue;
+            const planned = meal.amts?.[t.name] ?? rc.uses[t.name];
+            const have = findItem(t.name)?.amt ?? 0;
+            const isLast = !plan.meals.some(
+              (m, j) => j !== idx && !m.done && RECIPE_BY_ID[m.rid].uses[t.name],
+            );
+            if (isLast && have > 0 && have <= planned * 1.5) {
+              amts[t.name] = have;
+              last.push(t.name);
+            } else {
+              amts[t.name] = Math.min(planned, have || planned);
+            }
+          }
+          confirming = { plan: plan.id, idx, amts, last };
+        }
+        swapping = null;
+      }
+
       function renderFridge() {
         const v = byId("view-fridge");
         if (!state.started || showIntro) {
@@ -1974,13 +2149,13 @@
 
         v.innerHTML = `
       ${sampleBanner()}
+      ${items.length ? renderNow(items) : ""}
       <div>
         <div class="sec-head">
           <h1 id="h-fridge">내 냉장고</h1>
           <small>${items.length}가지${urgent ? ` · 곧 상할 재료 ${urgent}개` : ""}</small>
         </div>
         <ul class="items">${rows}</ul>
-        ${urgent ? `<button class="btn wide" style="margin-top:10px" data-act="go-today">곧 상할 재료로 오늘 뭐 먹을지 고르기</button>` : ""}
       </div>
       <div class="card add-panel">
         <h2>장 본 재료 넣기</h2>
@@ -2211,15 +2386,20 @@
         </div>`;
       }
 
-      function renderRecord() {
-        const v = byId("view-record");
+      // 이번 주(월요일부터) 다 먹고 지운 재료와 버린 재료, 지움률
+      function weekStats() {
         const monday = today0();
         monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
         const week = state.history.filter((h) => new Date(h.date) >= monday);
         const eaten = week.filter((h) => h.type === "eaten").length;
         const thrown = week.filter((h) => h.type === "thrown").length;
         const total = eaten + thrown;
-        const rate = total ? Math.round((eaten / total) * 100) : null;
+        return { eaten, thrown, rate: total ? Math.round((eaten / total) * 100) : null };
+      }
+
+      function renderRecord() {
+        const v = byId("view-record");
+        const { eaten, thrown, rate } = weekStats();
         const leftToday = state.items.filter(
           (i) => ddayOf(i.exp) <= 2 && ddayOf(i.exp) >= 0,
         ).length;
@@ -2386,32 +2566,21 @@
           selected = null;
           showMore = false;
         } else if (act === "meal-done") {
-          // 이 끼니가 쓰는 '고른 재료'의 양을 확인받아요
-          const plan = state.plans.find((p) => p.id === b.dataset.plan);
-          const idx = Number(b.dataset.idx);
-          if (plan) {
-            const meal = plan.meals[idx];
-            const rc = RECIPE_BY_ID[meal.rid];
-            const amts = {};
-            const last = [];
-            for (const t of plan.targets) {
-              if (!rc.uses[t.name]) continue;
-              const planned = meal.amts?.[t.name] ?? rc.uses[t.name];
-              const have = findItem(t.name)?.amt ?? 0;
-              // 이 재료를 쓰는 남은 끼니가 이번이 마지막이면, 남은 양을 전부 넣는 걸 기본으로 해요
-              const isLast = !plan.meals.some(
-                (m, j) => j !== idx && !m.done && RECIPE_BY_ID[m.rid].uses[t.name],
-              );
-              if (isLast && have > 0 && have <= planned * 1.5) {
-                amts[t.name] = have;
-                last.push(t.name);
-              } else {
-                amts[t.name] = Math.min(planned, have || planned);
-              }
-            }
-            confirming = { plan: plan.id, idx, amts, last };
-          }
-          swapping = null;
+          openMealConfirm(b.dataset.plan, Number(b.dataset.idx));
+        } else if (act === "now-meal-done") {
+          // 요약 카드의 "다 먹었어요": 오늘 뭐 먹지 화면으로 가서 쓴 양 확인을 바로 열어요
+          tab = "today";
+          openMealConfirm(b.dataset.plan, Number(b.dataset.idx));
+          scrollTarget = "#view-today .sub-row";
+        } else if (act === "now-plan") {
+          // 곧 상할 재료를 미리 골라둔 채로 계획 화면을 열어요
+          tab = "today";
+          selected = null;
+          showMore = false;
+          window.scrollTo(0, 0);
+        } else if (act === "now-expired") {
+          openItem = b.dataset.id;
+          scrollTarget = `[data-id="${b.dataset.id}"]`;
         } else if (act === "cancel-plan") {
           state.plans = state.plans.filter((p) => p.id !== b.dataset.plan);
           toast("계획을 그만뒀어요");
@@ -2420,6 +2589,10 @@
         }
         save();
         render();
+        if (scrollTarget) {
+          document.querySelector(scrollTarget)?.scrollIntoView({ block: "center" });
+          scrollTarget = null;
+        }
       });
 
       document.addEventListener("submit", (e) => {
