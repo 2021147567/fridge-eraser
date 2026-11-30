@@ -1001,6 +1001,102 @@
         }
       }
 
+      /* ── 계획 완료 화면 ── */
+      .done-wrap {
+        position: fixed;
+        inset: 0;
+        z-index: 40;
+        background: rgb(10 16 14 / 0.55);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .done {
+        width: 100%;
+        max-width: 420px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 26px 20px 20px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+        text-align: center;
+      }
+      .done-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px 16px;
+        font-family: var(--display);
+        font-size: 24px;
+      }
+      .done-list li {
+        position: relative;
+        color: var(--muted);
+      }
+      .done-list li small {
+        font-family: var(--body);
+        font-size: 14px;
+        margin-left: 4px;
+      }
+      .done-list li.kept {
+        color: var(--ink);
+      }
+      /* 다 먹은 재료 위로 지우개가 지나가듯 줄이 그어져요 */
+      .done-list li.gone::after {
+        content: "";
+        position: absolute;
+        left: -4px;
+        right: -4px;
+        top: calc(50% - 2px);
+        height: 4px;
+        border-radius: 2px;
+        background: var(--accent);
+        transform: scaleX(0);
+        transform-origin: left;
+        animation: erase 0.35s ease forwards;
+        animation-delay: calc(0.2s + var(--i) * 0.3s);
+      }
+      .done h2 {
+        margin: 0;
+        font-family: var(--display);
+        font-weight: 400;
+        font-size: 28px;
+        line-height: 1.2;
+      }
+      .done-sub {
+        margin: -6px 0 0;
+        color: var(--muted);
+        word-break: keep-all;
+      }
+      .done .score-row {
+        width: 100%;
+        grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+      }
+      .done .mini span {
+        word-break: keep-all;
+      }
+      .done-btns {
+        width: 100%;
+        display: flex;
+        gap: 8px;
+      }
+      .done-btns .btn {
+        flex: 1;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .done-list li.gone::after {
+          animation: none;
+          transform: scaleX(1);
+        }
+      }
+
       .toast {
         position: fixed;
         left: 50%;
@@ -1146,6 +1242,16 @@
       </div>
     </nav>
     <div class="toast" id="toast" role="status" hidden></div>
+
+    <!-- 계획을 다 마쳤을 때 한 번 보이는 완료 화면 -->
+    <div
+      class="done-wrap"
+      id="done"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="doneTitle"
+      hidden
+    ></div>
 
     <!-- 다시 들어올 때 잠깐 보이는 시작 화면 (누르면 바로 넘어가요) -->
     <div class="splash" id="splash" hidden>
@@ -1556,6 +1662,7 @@
       let scrollTarget = null; // 다시 그린 뒤 화면에 보이게 할 요소
       let swapping = null; // { plan, idx } 바꿀 끼니
       let confirming = null; // { plan, idx, amts: { 재료: 쓴 양 } } 쓴 양 확인 중인 끼니
+      let completed = null; // { names, erased, left, meals } 방금 다 마친 계획 (완료 화면)
 
       /* ───── 4. 계획 만들기 ───── */
 
@@ -1861,15 +1968,19 @@
         let msg = `${recipe.name} 맛있게 먹었어요.`;
         if (erased.length) msg = `${josa(erased.join(", "), "을", "를")} 다 먹고 지웠어요 ✓`;
         if (plan.meals.every((m) => m.done)) {
+          // 계획을 다 마치면 알림 대신 완료 화면을 보여줘요
           state.plans = state.plans.filter((p) => p.id !== planId);
           const names = plan.targets.map((t) => t.name);
           const left = names.filter((n) => findItem(n));
-          if (!left.length) {
-            msg = `계획 완료! ${josa(names.join(", "), "을", "를")} 끝까지 다 먹었어요 ✓`;
-          } else {
-            msg = `계획 완료! ${josa(left.join(", "), "이", "가")} 조금 남았어요. 한 끼로 마무리할 메뉴를 골라보세요.`;
-            selected = left;
-          }
+          completed = {
+            names,
+            erased: names.filter((n) => !findItem(n)),
+            left: left.map((n) => ({ name: n, amt: findItem(n).amt, unit: findItem(n).unit })),
+            meals: plan.meals.length,
+          };
+          if (left.length) selected = left;
+          save();
+          return;
         }
         save();
         toast(msg);
@@ -1913,6 +2024,7 @@
         if (tab === "fridge") renderFridge();
         if (tab === "today") renderToday();
         if (tab === "record") renderRecord();
+        renderDone();
       }
 
       function sampleBanner() {
@@ -2472,6 +2584,57 @@
       <button class="btn ghost small intro-link" data-act="show-intro">서비스 소개 다시 보기</button>`;
       }
 
+      // 계획 완료 화면: 다 먹은 재료는 줄을 그어 지우고, 조금 남은 재료는 마무리 한 끼를 권해요
+      function renderDone() {
+        const el = byId("done");
+        if (!completed) {
+          el.hidden = true;
+          el.innerHTML = "";
+          return;
+        }
+        if (!el.hidden) return; // 이미 보이는 중이면 애니메이션을 다시 틀지 않아요
+        const { names, erased, left, meals } = completed;
+        const { rate } = weekStats();
+        const items = names
+          .map((n, i) => {
+            const l = left.find((x) => x.name === n);
+            return l
+              ? `<li class="kept">${esc(n)}<small>${fmtAmt(l.amt, l.unit)}</small></li>`
+              : `<li class="gone" style="--i:${i}">${esc(n)}</li>`;
+          })
+          .join("");
+        const allGone = !left.length;
+        const leftText = left.map((l) => `${l.name} ${fmtAmt(l.amt, l.unit)}`).join(", ");
+        const title = allGone ? "끝까지 다 먹었어요" : `${josa(leftText, "만", "만")} 남았어요`;
+        const sub = allGone
+          ? `냉장고에서 ${josa(erased.join(" · "), "을", "를")} 지웠어요`
+          : erased.length
+            ? `냉장고에서 ${josa(erased.join(" · "), "을", "를")} 지웠어요. 한 끼만 더 먹으면 모두 지울 수 있어요.`
+            : "한 끼만 더 먹으면 냉장고에서 지울 수 있어요.";
+        el.innerHTML = `
+          <div class="done">
+            <ul class="done-list" aria-hidden="true">${items}</ul>
+            <h2 id="doneTitle">${esc(title)}</h2>
+            <p class="done-sub">${esc(sub)}</p>
+            <div class="score-row">
+              <div class="mini"><b>${meals}끼</b><span>먹은 끼니</span></div>
+              <div class="mini"><b>${rate === null ? "–" : rate + "%"}</b><span>이번 주 지움률</span></div>
+            </div>
+            <div class="done-btns">
+              ${
+                allGone
+                  ? `<button class="btn" data-act="done-next">다음 계획 보기</button>
+                     <button class="btn ghost" data-act="done-close">확인</button>`
+                  : `<button class="btn" data-act="done-finish">한 끼로 마무리하기</button>
+                     <button class="btn ghost" data-act="done-close">나중에 할게요</button>`
+              }
+            </div>
+          </div>`;
+        byId("toast").hidden = true; // 직전 끼니 알림은 감춰요
+        el.hidden = false;
+        el.querySelector(".btn").focus();
+      }
+
       let toastTimer;
       function toast(msg) {
         const t = byId("toast");
@@ -2489,6 +2652,12 @@
           tab = tabBtn.dataset.tab;
           render();
           window.scrollTo(0, 0);
+          return;
+        }
+        // 완료 화면 바깥을 누르면 닫아요
+        if (e.target.id === "done") {
+          completed = null;
+          render();
           return;
         }
         const b = e.target.closest("[data-act]");
@@ -2606,6 +2775,23 @@
         } else if (act === "now-expired") {
           openItem = b.dataset.id;
           scrollTarget = `[data-id="${b.dataset.id}"]`;
+        } else if (act === "done-close") {
+          completed = null;
+        } else if (act === "done-next") {
+          // 다음으로 곧 상할 재료를 미리 골라둔 계획 화면을 열어요
+          completed = null;
+          selected = null;
+          showMore = false;
+          tab = "today";
+          window.scrollTo(0, 0);
+        } else if (act === "done-finish") {
+          // 조금 남은 재료를 한 끼로 마무리하는 메뉴를 골라요
+          selected = completed ? completed.left.map((l) => l.name).filter(findItem) : null;
+          if (selected && !selected.length) selected = null;
+          completed = null;
+          showMore = false;
+          tab = "today";
+          window.scrollTo(0, 0);
         } else if (act === "cancel-plan") {
           state.plans = state.plans.filter((p) => p.id !== b.dataset.plan);
           toast("계획을 그만뒀어요");
@@ -2617,6 +2803,13 @@
         if (scrollTarget) {
           document.querySelector(scrollTarget)?.scrollIntoView({ block: "center" });
           scrollTarget = null;
+        }
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && completed) {
+          completed = null;
+          render();
         }
       });
 
