@@ -514,6 +514,19 @@
         font-weight: 600;
         font-size: 16.5px;
       }
+      /* 진행 중인 계획에 들어간 재료 표시 */
+      .in-plan {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 1px 8px;
+        border-radius: 999px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font-size: 12px;
+        font-weight: 600;
+        vertical-align: 2px;
+        white-space: nowrap;
+      }
       .item-amt {
         color: var(--muted);
         font-size: 13.5px;
@@ -2103,6 +2116,14 @@
           .sort((a, b) => a.d - b.d);
         const urgent = items.filter((i) => i.d >= 0 && i.d <= 2).length;
 
+        // 진행 중인 계획에 들어간 재료: 이름 → 그 재료를 쓰는 남은 끼니 수
+        const planned = {};
+        for (const p of state.plans)
+          for (const t of p.targets)
+            planned[t.name] =
+              (planned[t.name] || 0) +
+              p.meals.filter((m) => !m.done && RECIPE_BY_ID[m.rid].uses[t.name]).length;
+
         const rows = items.length
           ? items
               .map((i) => {
@@ -2111,7 +2132,11 @@
                 return `<li class="item">
               <button class="item-main" data-act="toggle-item" data-id="${i.id}" aria-expanded="${open}">
                 <span><span class="item-name">${esc(i.name)}</span>
-                  <span class="item-amt"> · ${fmtAmt(i.amt, i.unit)} 남음</span></span>
+                  <span class="item-amt"> · ${fmtAmt(i.amt, i.unit)} 남음</span>${
+                    i.name in planned
+                      ? `<span class="in-plan">계획 중${planned[i.name] ? ` · ${planned[i.name]}끼 남음` : ""}</span>`
+                      : ""
+                  }</span>
                 <span class="dday ${ddayCls(i.d)}">${ddayLabel(i.d)}</span>
                 <span class="meter" aria-hidden="true"><i style="width:${fill}%"></i></span>
               </button>
