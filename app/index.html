@@ -829,6 +829,29 @@
         font-size: 13px;
         color: var(--muted);
       }
+      .streak {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .streak b {
+        font-family: var(--display);
+        font-weight: 400;
+        font-size: 40px;
+        line-height: 1;
+        color: var(--accent);
+        font-variant-numeric: tabular-nums;
+      }
+      .streak p {
+        margin: 0;
+        font-weight: 600;
+      }
+      .streak small {
+        display: block;
+        font-weight: 400;
+        color: var(--muted);
+        font-size: 13px;
+      }
       .log {
         list-style: none;
         margin: 0;
@@ -975,6 +998,13 @@
           transform: scaleX(1);
         }
       }
+      .splash-streak {
+        margin: -8px 0 0;
+        font-size: 14px;
+        color: var(--muted);
+        opacity: 0;
+        animation: appear 0.3s ease 1.15s forwards;
+      }
       .splash-msg {
         margin: 0;
         font-weight: 600;
@@ -992,7 +1022,8 @@
           animation: none;
           transform: scaleX(1);
         }
-        .splash-msg {
+        .splash-msg,
+        .splash-streak {
           animation: none;
           opacity: 1;
         }
@@ -1079,7 +1110,26 @@
         width: 100%;
         grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
       }
+      .done .mini {
+        padding: 10px 6px;
+      }
+      .done .mini b {
+        font-size: 22px;
+        white-space: nowrap;
+      }
       .done .mini span {
+        display: block;
+        font-size: 12px;
+        line-height: 1.35;
+        word-break: keep-all;
+      }
+      .done-milestone {
+        margin: 0;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
         word-break: keep-all;
       }
       .done-btns {
@@ -1305,6 +1355,7 @@
         <li>생크림 150ml</li>
       </ul>
       <p class="splash-msg" id="splashMsg"></p>
+      <p class="splash-streak" id="splashStreak" hidden></p>
     </div>
 
     <script>
@@ -2534,6 +2585,32 @@
         return { eaten, thrown, rate: total ? Math.round((eaten / total) * 100) : null };
       }
 
+      // 연속으로 끝까지 먹은 재료: 마지막으로 버린 재료 이후에 다 먹고 지운 재료 수
+      function streak() {
+        const h = state.history
+          .map((x, i) => ({ ...x, i }))
+          .sort((a, b) => (a.date === b.date ? b.i - a.i : a.date < b.date ? 1 : -1));
+        let n = 0;
+        for (const x of h) {
+          if (x.type === "thrown") break;
+          n++;
+        }
+        return n;
+      }
+
+      // 특정 개수를 넘었을 때만 가끔 보이는 칭찬 (매번 나오면 금방 익숙해져요)
+      const MILESTONES = [
+        [50, "50개를 채웠어요. 이 냉장고엔 버릴 게 없네요"],
+        [30, "30개를 채웠어요. 장 본 만큼 다 먹는 사람이에요"],
+        [20, "20개를 채웠어요. 음식물 쓰레기봉투가 가벼워졌겠어요"],
+        [10, "10개를 채웠어요. 이제 냉장고 지킴이예요"],
+        [5, "벌써 5개를 채웠어요. 산 재료가 아깝지 않아요"],
+      ];
+      function milestone(before, now) {
+        const m = MILESTONES.find(([n]) => before < n && now >= n);
+        return m ? m[1] : "";
+      }
+
       function renderRecord() {
         const v = byId("view-record");
         const { eaten, thrown, rate } = weekStats();
@@ -2577,6 +2654,10 @@
           <div class="mini"><b>${thrown}</b><span>버린 재료</span></div>
         </div>
       </div>
+      <div class="card streak">
+        <b>${streak()}개</b>
+        <p>연속으로 끝까지 먹은 재료<small>중간에 버린 재료가 생기면 0부터 다시 세요</small></p>
+      </div>
       <div class="card">
         <div class="sec-head"><h2>지운 재료</h2></div>
         ${list ? `<ul class="log">${list}</ul>` : `<p class="hint">다 먹은 재료가 여기에 쌓여요.</p>`}
@@ -2595,6 +2676,9 @@
         if (!el.hidden) return; // 이미 보이는 중이면 애니메이션을 다시 틀지 않아요
         const { names, erased, left, meals } = completed;
         const { rate } = weekStats();
+        const now = streak();
+        // 이번 계획으로 지운 재료만큼 늘어난 사이에 특정 개수를 넘었는지 봐요
+        const praise = milestone(Math.max(0, now - erased.length), now);
         const items = names
           .map((n, i) => {
             const l = left.find((x) => x.name === n);
@@ -2618,8 +2702,10 @@
             <p class="done-sub">${esc(sub)}</p>
             <div class="score-row">
               <div class="mini"><b>${meals}끼</b><span>먹은 끼니</span></div>
+              <div class="mini"><b>${now}개</b><span>연속으로 끝까지 먹은 재료</span></div>
               <div class="mini"><b>${rate === null ? "–" : rate + "%"}</b><span>이번 주 지움률</span></div>
             </div>
+            ${praise ? `<p class="done-milestone">${praise}</p>` : ""}
             <div class="done-btns">
               ${
                 allGone
@@ -2838,6 +2924,9 @@
           : urgent
             ? `오늘 곧 상할 재료 ${urgent}개, 끝까지 다 먹어볼까요?`
             : "오늘도 산 재료, 끝까지 다 먹어요.";
+        const n = streak();
+        byId("splashStreak").textContent = `연속으로 끝까지 먹은 재료 ${n}개`;
+        byId("splashStreak").hidden = n === 0;
         el.hidden = false;
         const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         let done = false;
