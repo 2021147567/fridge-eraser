@@ -735,6 +735,20 @@
         color: var(--accent);
         padding-top: 2px;
       }
+      .meal-day.late {
+        color: var(--chili);
+      }
+      .late-note {
+        margin: 0 0 10px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: var(--chili-soft);
+        font-size: 14px;
+        word-break: keep-all;
+      }
+      .late-note .btn {
+        margin-top: 8px;
+      }
       .meal-name {
         font-weight: 600;
       }
@@ -1657,6 +1671,20 @@
       const ddayCls = (d) => (d < 0 ? "bad" : d <= 2 ? "warn" : "");
       const ddayLabel = (d) => (d < 0 ? `${-d}일 지남` : d === 0 ? "오늘까지" : `D-${d}`);
 
+      // 끼니 날짜 이름: 오늘로부터 며칠 차이인지(day)로 "오늘 점심", "어제 저녁", "12/8(화)"처럼 보여줘요
+      function whenLabel(day, part = "") {
+        const near = { "-1": "어제", 0: "오늘", 1: "내일", 2: "모레" }[day];
+        let name = near;
+        if (!name) {
+          const d = new Date(today0().getTime() + day * DAY);
+          name = `${d.getMonth() + 1}/${d.getDate()}(${"일월화수목금토"[d.getDay()]})`;
+        }
+        return part ? `${name} ${part}` : name;
+      }
+      // 계획 속 끼니는 날짜(date)를 저장해두고, 볼 때마다 오늘 기준으로 이름을 다시 계산해요
+      const mealWhen = (m) => (m.date ? whenLabel(ddayOf(m.date), m.part) : m.when);
+      const isLate = (m) => !m.done && !!m.date && ddayOf(m.date) < 0;
+
       function info(name) {
         const c = CATALOG[name];
         if (c) return { unit: c[0], pack: c[1], days: c[2], step: c[3], cat: c[4] };
@@ -1811,16 +1839,16 @@
           }))
           .sort((a, b) => a.due - b.due || a.rc.time - b.rc.time);
         const lastDay = Math.max(...Object.values(deadline));
-        const names = ["오늘", "내일", "모레", "글피"];
         for (const perDay of combo.length <= lastDay + 1 ? [1, MEALS_PER_DAY] : [MEALS_PER_DAY]) {
           const fits = ordered.every((m, i) => Math.floor(i / perDay) <= m.due);
           if (!fits) continue;
-          const labels = ordered.map((_, i) => {
-            const day = Math.floor(i / perDay);
-            const label = names[day] || `${day}일 뒤`;
-            return perDay === 2 ? label + (i % 2 === 0 ? " 점심" : " 저녁") : label;
-          });
-          return { combo: ordered.map((m) => m.rc), labels };
+          // 끼니마다 오늘부터 며칠 뒤인지(day)와 점심/저녁(part)
+          const slots = ordered.map((_, i) => ({
+            day: Math.floor(i / perDay),
+            part: perDay === 2 ? (i % 2 === 0 ? "점심" : "저녁") : "",
+          }));
+          const labels = slots.map((sl) => whenLabel(sl.day, sl.part));
+          return { combo: ordered.map((m) => m.rc), labels, slots };
         }
         return null;
       }
@@ -1935,6 +1963,7 @@
           results.push({
             combo: plan.combo,
             labels: plan.labels,
+            slots: plan.slots,
             amounts: mealAmounts(plan.combo, perTarget),
             perTarget,
             leftSum,
@@ -1974,6 +2003,7 @@
       // 계획한 양 표시: 레시피 양과 같으면 그대로, 다르면 "반 모 +약 20g", "100g"처럼
       function fmtPlanned(name, base, amt) {
         const unit = info(name).unit;
+        if (amt <= 1e-6) return "안 썼어요"; // 쓴 양을 0으로 줄였을 때
         const diff = amt - base;
         if (Math.abs(diff) < 1e-6) return fmtAmt(base, unit);
         if (unit === "g" || unit === "ml") return `${Math.round(amt / 5) * 5}${unit}`;
@@ -2117,7 +2147,8 @@
           // amts: 끼니마다 고른 재료를 넣기로 한 양 (남는 양을 배분한 결과)
           meals: plan.combo.map((rc, i) => ({
             rid: rc.id,
-            when: plan.labels[i],
+            date: plusDays(plan.slots[i].day),
+            part: plan.slots[i].part,
             amts: plan.amounts[i],
             done: false,
           })),
@@ -2248,7 +2279,7 @@
               <div class="bar" role="progressbar" aria-label="계획 진행률" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
             </div>
             <div class="now-next">
-              <small>다음 끼니 · ${meal.when}</small>
+              <small>다음 끼니 · ${mealWhen(meal)}${isLate(meal) ? " (지났어요)" : ""}</small>
               <b>${rc.name}</b>
               <small>${rc.time}분 · ${targetUsage(rc, p.targets, meal.amts)}</small>
             </div>
@@ -2757,7 +2788,7 @@
             }
 
             return `<li class="meal todo-row ${m.done ? "done" : ""}">
-              <span class="meal-day">${m.when}</span>
+              <span class="meal-day ${isLate(m) ? "late" : ""}">${mealWhen(m)}</span>
               <span><span class="meal-name">${rc.name}${rc.ai ? `<span class="ai-tag">AI</span>` : ""}</span>
                 <span class="meal-sub">${rc.time}분 · ${targetUsage(rc, p.targets, m.amts)}</span>
                 <details class="recipe"><summary>만드는 법</summary><ol>${rc.steps.map((s) => `<li>${s}</li>`).join("")}</ol></details>
@@ -2774,9 +2805,16 @@
           })
           .join("");
 
+        // 날짜가 지났는데 아직 안 먹은 끼니가 있으면 안내해요
+        const late = p.meals.filter(isLate).length;
+        const lateNote = late
+          ? `<p class="late-note">날짜가 지난 끼니가 ${late}개 있어요. 그 메뉴를 먹었다면 "다 먹었어요"를 눌러주세요. 못 먹었다면 남은 재료로 계획을 다시 짤 수 있어요.
+              <br /><button class="btn small" data-act="replan" data-plan="${p.id}">남은 재료로 다시 짜기</button></p>`
+          : "";
         return `<div class="card active plan">
           <div class="plan-title">${esc(p.targets.map((t) => t.name).join(" · "))} 끝까지 먹기</div>
           <div class="plan-sub">전체 ${total}% 먹음</div>
+          ${lateNote}
           ${bars}
           <ul class="meals">${meals}</ul>
           <button class="btn small ghost" data-act="cancel-plan" data-plan="${p.id}">계획 그만두기</button>
@@ -3089,6 +3127,14 @@
           completed = null;
           showMore = false;
           tab = "today";
+          window.scrollTo(0, 0);
+        } else if (act === "replan") {
+          // 지금 계획을 내려놓고, 아직 남은 재료를 골라둔 채 새 계획을 보여줘요
+          const plan = state.plans.find((p) => p.id === b.dataset.plan);
+          state.plans = state.plans.filter((p) => p.id !== b.dataset.plan);
+          const left = plan ? plan.targets.map((t) => t.name).filter(findItem) : [];
+          selected = left.length ? left : null;
+          showMore = false;
           window.scrollTo(0, 0);
         } else if (act === "cancel-plan") {
           state.plans = state.plans.filter((p) => p.id !== b.dataset.plan);
