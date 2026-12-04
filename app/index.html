@@ -627,6 +627,17 @@
       .custom .full {
         grid-column: 1 / -1;
       }
+      .kinds {
+        margin-top: 8px;
+        padding: 10px;
+        border-radius: 12px;
+        background: var(--accent-soft);
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .kinds .chips {
+        margin-top: 6px;
+      }
       .exp-picks {
         display: flex;
         flex-wrap: wrap;
@@ -1473,6 +1484,7 @@
     브로콜리: ["개", 1, 5, 0.25, "채소·두부"],
     돼지고기: ["g", 300, 2, 50, "고기·계란·유제품"],
     닭고기: ["g", 400, 2, 50, "고기·계란·유제품"],
+    소고기: ["g", 300, 3, 50, "고기·계란·유제품"],
     베이컨: ["g", 120, 7, 20, "고기·계란·유제품"],
     계란: ["개", 10, 21, 1, "고기·계란·유제품"],
     생크림: ["ml", 200, 5, 25, "고기·계란·유제품"],
@@ -1481,6 +1493,27 @@
     파스타면: ["g", 500, 365, 50, "기타"],
     참치캔: ["캔", 1, 365, 1, "기타"],
   };
+
+      // 세부 종류: 부위·종류마다 쓰임과 보관 기간이 달라서, 냉장고에는 세부 이름으로 넣어요.
+      // 기본 레시피는 상위 재료(예: 돼지고기)로 적혀 있어서, 계획을 짤 때 냉장고 속 세부 재료로 바꿔 써요.
+      // [한 팩 양(g), 냉장 보관일, 조절 단위(없으면 상위 재료와 같음)]
+      const KINDS = {
+        돼지고기: { 삼겹살: [300, 3], 목살: [300, 3], 앞다리살: [300, 3], 뒷다리살: [300, 3], 돼지다짐육: [200, 2] },
+        소고기: { 소불고기: [300, 3], 소국거리: [300, 3], 소등심: [300, 3], 소다짐육: [200, 2] },
+        닭고기: { 닭가슴살: [300, 2], 닭다리살: [400, 2], 닭안심: [300, 2], 닭볶음탕용: [800, 2] },
+        버섯: {
+          팽이버섯: [150, 7, 25],
+          새송이버섯: [200, 7],
+          느타리버섯: [200, 4],
+          표고버섯: [150, 5, 25],
+          양송이버섯: [200, 5],
+          건표고버섯: [50, 180, 10],
+        },
+      };
+      const KIND_INFO = {}; // 세부 이름 → { base, pack, days, step }
+      for (const [base, kinds] of Object.entries(KINDS))
+        for (const [n, [pack, days, step]] of Object.entries(kinds))
+          KIND_INFO[n] = { base, pack, days, step };
 
       // 늘 있다고 보는 기본 재료 (냉장고 목록에서 관리하지 않아요)
       const PANTRY_NOTE =
@@ -1651,12 +1684,39 @@
       function allRecipes() {
         return state.aiRecipes ? RECIPES.concat(state.aiRecipes) : RECIPES;
       }
+      // "제육볶음@돼지고기=앞다리살"처럼 상위 재료를 세부 재료로 바꾼 레시피도 id로 찾아요
+      const variants = {};
       function recipeById(id) {
+        if (id.includes("@")) {
+          if (!variants[id]) {
+            const [baseId, spec] = id.split("@");
+            const base = recipeById(baseId);
+            if (!base) return undefined;
+            const sub = Object.fromEntries(spec.split(",").map((x) => x.split("=")));
+            const uses = {};
+            for (const [k, v] of Object.entries(base.uses)) uses[sub[k] || k] = v;
+            variants[id] = { ...base, id, uses, base: baseId };
+          }
+          return variants[id];
+        }
         return RECIPE_BY_ID[id] || (state.aiRecipes || []).find((r) => r.id === id);
       }
+      // 레시피의 상위 재료(돼지고기)를 냉장고에 있는 세부 재료(앞다리살, 목살…)로 바꾼 레시피들
+      function materialize(rc) {
+        let out = [rc];
+        for (const k of Object.keys(rc.uses)) {
+          if (!KINDS[k] || findItem(k)) continue;
+          const opts = state.items.filter((i) => KIND_INFO[i.name]?.base === k);
+          if (!opts.length) continue;
+          out = out.flatMap((r) => opts.map((o) => recipeById(`${r.base || r.id}@${[...(r.sub || []), `${k}=${o.name}`].join(",")}`)));
+          out.forEach((r) => (r.sub = r.id.split("@")[1].split(",")));
+        }
+        return out;
+      }
+      const usableRecipes = () => allRecipes().flatMap(materialize);
       // 이 재료를 쓰는 레시피가 있거나, AI에게 받을 수 있는지
       function canPlan(name) {
-        return !!AI_URL || allRecipes().some((r) => r.uses[name]);
+        return !!AI_URL || usableRecipes().some((r) => r.uses[name]);
       }
 
       /* ───── 2. 날짜·수량 도우미 ───── */
@@ -1709,6 +1769,11 @@
       function info(name) {
         const c = CATALOG[name];
         if (c) return { unit: c[0], pack: c[1], days: c[2], step: c[3], cat: c[4] };
+        const k = KIND_INFO[name];
+        if (k) {
+          const b = CATALOG[k.base];
+          return { unit: b[0], pack: k.pack, days: k.days, step: k.step || b[3], cat: b[4], base: k.base };
+        }
         // 목록에 없는 재료는 넣을 때 고른 단위로 기억해둬요
         const u = state.custom && state.custom[name];
         if (u) return { ...u, cat: "기타" };
@@ -1782,10 +1847,10 @@
           started: true,
           items: [
             makeItem("두부", 1, plusDays(1)),
-            makeItem("돼지고기", 300, plusDays(1)),
+            makeItem("앞다리살", 300, plusDays(1)),
             makeItem("애호박", 1, plusDays(2)),
             makeItem("생크림", 150, plusDays(3)),
-            makeItem("버섯", 200, plusDays(4)),
+            makeItem("새송이버섯", 200, plusDays(4)),
             makeItem("대파", 3, plusDays(5)),
             makeItem("베이컨", 120, plusDays(6)),
             makeItem("계란", 8, plusDays(14)),
@@ -1814,6 +1879,7 @@
 
       let tab = "fridge";
       let openItem = null; // 냉장고에서 펼친 재료 id
+      let kindOpen = null; // 세부 종류를 고르는 중인 상위 재료 (예: 돼지고기)
       let selected = null; // 오늘 뭐 먹지에서 함께 지우려고 고른 재료 이름들 (null이면 자동으로 고름)
       let showMore = false; // 계획을 더 많이 볼지
       let showIntro = false; // 이미 시작한 사용자가 서비스 소개를 다시 보는 중인지
@@ -1895,12 +1961,15 @@
         // 재료 하나만 반 팩 이하로 남은 자투리라면, 한 끼에 있는 만큼만 넣어도 되게 해요
         const scrap = targets.length === 1 && targets[0].amt <= targets[0].pack * 0.5;
 
-        const cands = allRecipes().filter((rc) => targets.some((t) => rc.uses[t.name]));
+        const cands = usableRecipes().filter((rc) => targets.some((t) => rc.uses[t.name]));
         const combos = [];
         const pick = (start, chosen) => {
           if (chosen.length) combos.push(chosen.slice());
           if (chosen.length === maxMeals) return;
           for (let i = start; i < cands.length; i++) {
+            // 같은 메뉴를 부위만 바꿔 두 번 넣지는 않아요
+            const same = (r) => (r.base || r.id) === (cands[i].base || cands[i].id);
+            if (chosen.some(same)) continue;
             chosen.push(cands[i]);
             pick(i + 1, chosen);
             chosen.pop();
@@ -2045,7 +2114,8 @@
         const targetNames = plan.targets.map((t) => t.name);
         const oldT = targetNames.filter((n) => old.uses[n]);
         const inPlan = new Set(plan.meals.map((m) => m.rid));
-        return allRecipes().filter((rc) => !inPlan.has(rc.id) && oldT.every((n) => rc.uses[n]))
+        const inPlanBase = new Set(plan.meals.map((m) => recipeById(m.rid)?.base || m.rid));
+        return usableRecipes().filter((rc) => !inPlan.has(rc.id) && !inPlanBase.has(rc.base || rc.id) && oldT.every((n) => rc.uses[n]))
           .map((rc) => {
             const gap =
               oldT.reduce((s, n) => s + Math.abs(rc.uses[n] - old.uses[n]) / old.uses[n], 0) /
@@ -2443,15 +2513,25 @@
         const groups = {};
         for (const [n, c] of Object.entries(CATALOG)) (groups[c[4]] ||= []).push(n);
         const chips = Object.entries(groups)
-          .map(
-            ([g, names]) =>
-              `<div class="chip-group"><h3>${g}</h3><div class="chips">${names
-                .map(
-                  (n) =>
-                    `<button class="chip" data-act="quick-add" data-name="${n}">${n}<small>${fmtAmt(CATALOG[n][1], CATALOG[n][0])}</small></button>`,
-                )
-                .join("")}</div></div>`,
-          )
+          .map(([g, names]) => {
+            const open = names.includes(kindOpen) ? kindOpen : null;
+            return `<div class="chip-group"><h3>${g}</h3><div class="chips">${names
+              .map((n) =>
+                KINDS[n]
+                  ? `<button class="chip ${open === n ? "on" : ""}" data-act="kind-open" data-name="${n}" aria-expanded="${open === n}">${n} ▾</button>`
+                  : `<button class="chip" data-act="quick-add" data-name="${n}">${n}<small>${fmtAmt(CATALOG[n][1], CATALOG[n][0])}</small></button>`,
+              )
+              .join("")}</div>${
+              open
+                ? `<div class="kinds"><span>어떤 ${esc(open)}인가요?</span><div class="chips">${Object.entries(KINDS[open])
+                    .map(
+                      ([k, [pack]]) =>
+                        `<button class="chip" data-act="quick-add" data-name="${k}">${k}<small>${pack}g</small></button>`,
+                    )
+                    .join("")}</div></div>`
+                : ""
+            }</div>`;
+          })
           .join("");
 
         v.innerHTML = `
@@ -2495,6 +2575,8 @@
           <button class="btn full" type="submit">넣기</button>
         </form>
         <datalist id="known">${Object.keys(CATALOG)
+          .filter((n) => !KINDS[n])
+          .concat(Object.keys(KIND_INFO))
           .map((n) => `<option value="${n}">`)
           .join("")}</datalist>
       </div>`;
@@ -3054,9 +3136,12 @@
           tab = "today";
         } else if (act === "go-fridge") {
           tab = "fridge";
+        } else if (act === "kind-open") {
+          kindOpen = kindOpen === b.dataset.name ? null : b.dataset.name;
         } else if (act === "quick-add") {
           leaveSample();
           addItem(b.dataset.name);
+          kindOpen = null;
         } else if (act === "toggle-item") {
           openItem = openItem === b.dataset.id ? null : b.dataset.id;
         } else if (item && (act === "dec" || act === "inc")) {
