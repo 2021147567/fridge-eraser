@@ -612,7 +612,7 @@
       }
       .custom {
         display: grid;
-        grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1.6fr);
+        grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
         gap: 8px;
       }
       .custom input,
@@ -626,6 +626,27 @@
       }
       .custom .full {
         grid-column: 1 / -1;
+      }
+      .exp-picks {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .exp-picks input {
+        flex: 1 1 140px;
+      }
+      .exp-picks .chip {
+        padding: 4px 10px;
+        font-size: 13.5px;
+      }
+      .chip.on {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
       }
       .hint {
         margin: 0;
@@ -2068,7 +2089,9 @@
           const pack = amt > 0 ? amt : { 개: 1, g: 100, ml: 200 }[unit] || 1;
           const small = unit === "g" || unit === "ml";
           state.custom = state.custom || {};
-          state.custom[name] = { unit, pack, days: 5, step: small ? (pack >= 200 ? 50 : 10) : 0.5 };
+          // 처음 넣을 때 고른 소비기한을 기억해, 다음에 날짜 없이 넣어도 같은 기간으로 잡아요
+          const days = exp ? Math.max(1, ddayOf(exp)) : 5;
+          state.custom[name] = { unit, pack, days, step: small ? (pack >= 200 ? 50 : 10) : 0.5 };
         }
         const i = info(name);
         const amount = amt > 0 ? amt : i.pack;
@@ -2453,7 +2476,22 @@
             <option value="g">g</option>
             <option value="ml">ml</option>
           </select>
-          <input id="cExp" type="date" aria-label="소비기한 (선택)" />
+          <div class="exp-picks full">
+            <span>소비기한</span>
+            <input id="cExp" type="date" aria-label="소비기한" />
+            ${[
+              [3, "3일"],
+              [5, "5일"],
+              [7, "1주"],
+              [14, "2주"],
+            ]
+              .map(
+                ([d, t]) =>
+                  `<button type="button" class="chip" data-act="exp-pick" data-days="${d}">${t}</button>`,
+              )
+              .join("")}
+          </div>
+          <p class="hint full">목록에 없는 재료는 소비기한을 꼭 골라주세요. 포장에 날짜가 없으면 대략 골라도 돼요.</p>
           <button class="btn full" type="submit">넣기</button>
         </form>
         <datalist id="known">${Object.keys(CATALOG)
@@ -3108,6 +3146,11 @@
         } else if (act === "now-expired") {
           openItem = b.dataset.id;
           scrollTarget = `[data-id="${b.dataset.id}"]`;
+        } else if (act === "exp-pick") {
+          // 다시 그리면 입력 중인 칸이 지워지니까, 날짜 칸만 바꾸고 끝내요
+          byId("cExp").value = plusDays(Number(b.dataset.days));
+          document.querySelectorAll("[data-act=exp-pick]").forEach((x) => x.classList.toggle("on", x === b));
+          return;
         } else if (act === "ai-more") {
           if (selected && selected.length) fetchAiRecipes(selected.slice());
           return;
@@ -3165,13 +3208,16 @@
           toast("재료 이름을 적어주세요");
           return;
         }
+        const exp = byId("cExp").value || null;
+        const key = name.trim().replace(/\s+/g, "");
+        // 앱이 보관 기간을 모르는 재료는 소비기한을 받아요 (계획이 모두 소비기한 기준이라서)
+        if (!exp && !CATALOG[key] && !(state.custom && state.custom[key])) {
+          toast(`${josa(key, "은", "는")} 처음 넣는 재료라 소비기한을 골라주세요`);
+          byId("cExp").focus();
+          return;
+        }
         leaveSample();
-        addItem(
-          name,
-          parseFloat(byId("cAmt").value) || 0,
-          byId("cExp").value || null,
-          byId("cUnit").value,
-        );
+        addItem(name, parseFloat(byId("cAmt").value) || 0, exp, byId("cUnit").value);
         render();
       });
 
