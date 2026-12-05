@@ -23,7 +23,8 @@ const MAX_FRIDGE = 40;
 function doPost(e) {
   try {
     const req = readRequest(JSON.parse(e.postData.contents));
-    return json({ ok: true, recipes: fixNames(askGemini(req), req) });
+    const answer = askGemini(req);
+    return json({ ok: true, recipes: fixNames(answer.recipes, req), notFood: answer.notFood });
   } catch (err) {
     console.error(err);
     return json({ ok: false, error: String(err.message || err) });
@@ -83,9 +84,11 @@ ${fridge}
 7. 음료, 드레싱, 소스처럼 한 끼가 아닌 것도 그 재료를 쓰기 좋다면 넣어도 돼.
 8. 곧 상할 재료를 장식처럼 아주 조금(예: 0.1개)만 쓰는 레시피는 만들지 마. 그 재료가 맛의 중심이 되는 요리여야 해.
 9. steps는 2~4단계, 각 단계는 한 문장으로 짧게 써.
+10. "곧 상할 재료" 중 먹을 수 있는 식재료로 볼 수 없는 이름(의미 없는 글자, 음식이 아닌 물건 등)은 레시피에 쓰지 말고 notFood에 이름 그대로 적어.
+    오타로 보이는 이름(예: "토마도")은 맞는 재료로 이해해서 레시피를 만들되, uses의 키는 목록에 적힌 이름 그대로 써.
 
 아래 JSON 형식으로만 답해. 다른 말은 쓰지 마.
-{"recipes":[{"name":"레시피 이름","time":15,"uses":{"재료 이름":숫자},"steps":["1단계","2단계"]}]}`;
+{"recipes":[{"name":"레시피 이름","time":15,"uses":{"재료 이름":숫자},"steps":["1단계","2단계"]}],"notFood":[]}`;
 }
 
 // AI가 재료 이름에 양을 붙여 보내도("레몬 1.5개") 냉장고 재료 이름("레몬")으로 고치기
@@ -119,19 +122,14 @@ function askGemini(req) {
 
   let lastError = null;
   for (let i = 0; i < models.length; i++) {
-    // 첫 번째 모델은 잠깐 붐비는 경우가 많아서 한 번 더 시도
-    const tries = i === 0 ? 2 : 1;
-    for (let t = 0; t < tries; t++) {
-      const res = callGemini(models[i], key, prompt);
-      const code = res.getResponseCode();
-      if (code === 200) return parseRecipes(res);
-      lastError = new Error(
-        `Gemini 오류 ${code} (${models[i]}): ${res.getContentText().slice(0, 300)}`,
-      );
-      console.warn(lastError.message);
-      if (code !== 503 && code !== 500) break; // 키·모델 이름 오류나 한도 초과는 다시 해도 동일
-      if (t + 1 < tries) Utilities.sleep(1500);
-    }
+    // 같은 모델을 다시 시도하면 앱의 기다리는 시간(1분)을 넘기기 쉬워서, 바로 다음 모델로 넘기기
+    const res = callGemini(models[i], key, prompt);
+    const code = res.getResponseCode();
+    if (code === 200) return parseRecipes(res);
+    lastError = new Error(
+      `Gemini 오류 ${code} (${models[i]}): ${res.getContentText().slice(0, 300)}`,
+    );
+    console.warn(lastError.message);
   }
   throw lastError;
 }
@@ -150,7 +148,7 @@ function callGemini(model, key, prompt) {
   });
 }
 
-// AI 답에서 레시피 목록만 꺼내기
+// AI 답에서 레시피 목록과 식재료가 아닌 이름 꺼내기
 function parseRecipes(res) {
   const data = JSON.parse(res.getContentText());
   const parts = (data.candidates && data.candidates[0] && data.candidates[0].content.parts) || [];
@@ -160,5 +158,8 @@ function parseRecipes(res) {
   const end = text.lastIndexOf('}');
   if (start < 0 || end < start) throw new Error('AI 답에서 JSON을 찾지 못했어요');
   const parsed = JSON.parse(text.slice(start, end + 1));
-  return (parsed.recipes || []).slice(0, 12);
+  return {
+    recipes: (parsed.recipes || []).slice(0, 12),
+    notFood: (parsed.notFood || []).map(String).slice(0, 3),
+  };
 }

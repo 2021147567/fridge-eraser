@@ -2764,7 +2764,7 @@
           count: 8,
         };
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 45000);
+        const timer = setTimeout(() => ctrl.abort(), 60000);
         try {
           // Content-Type을 따로 정하지 않아야(text/plain) Apps Script가 사전 요청 없이 받아요
           const res = await fetch(AI_URL, {
@@ -2774,8 +2774,12 @@
           });
           const data = await res.json();
           if (!data.ok) throw new Error(data.error || "서버 오류");
-          const added = addAiRecipes(data.recipes, names);
-          ai = { key, status: added ? "done" : "empty" };
+          // AI가 식재료로 보지 않은 이름 (예: 의미 없는 글자)
+          const notFood = (Array.isArray(data.notFood) ? data.notFood : [])
+            .map((n) => clean(n, 20).replace(/\s+/g, ""))
+            .filter((n) => names.includes(n));
+          const added = addAiRecipes(data.recipes, names, notFood);
+          ai = { key, status: added ? "done" : "empty", notFood };
           save();
         } catch (err) {
           console.warn("AI 레시피 요청 실패:", err);
@@ -2786,7 +2790,7 @@
       }
 
       // AI가 보낸 레시피를 확인해서, 앱이 계산할 수 있는 것만 저장해요
-      function addAiRecipes(list, names) {
+      function addAiRecipes(list, names, notFood = []) {
         if (!Array.isArray(list)) return 0;
         state.aiRecipes = state.aiRecipes || [];
         const known = new Set(allRecipes().map((r) => r.name));
@@ -2818,6 +2822,7 @@
             }
           }
           if (bad || !names.some((t) => uses[t])) continue;
+          if (notFood.some((n) => uses[n])) continue; // 식재료가 아닌 이름을 쓰는 레시피는 버려요
           // 냉장고에 없는 재료는 하나까지만 (더 사야 하는 레시피는 계획에서 빠져요)
           if (Object.keys(uses).filter((n) => !findItem(n)).length > 1) continue;
           const steps = (Array.isArray(r.steps) ? r.steps : [])
@@ -2844,8 +2849,13 @@
         const what = esc(josa(names.join(", "), "을", "를"));
         const here = ai.key === aiKey(names);
         if (here && (ai.status === "loading" || ai.status === "queued"))
-          return `<div class="card ai-wait">${what} 쓰는 레시피를 AI에게 받고 있어요. 10초쯤 걸려요.</div>`;
-        if (hasPlans) return "";
+          return `<div class="card ai-wait">${what} 쓰는 레시피를 AI에게 받고 있어요. 보통 10초, 길면 1분까지 걸려요.</div>`;
+        const notFood =
+          here && ai.notFood && ai.notFood.length
+            ? `<div class="card empty">식재료로 알아보지 못한 이름이 있어요: '${esc(ai.notFood.join("', '"))}'<br />이름이 맞는지 확인해 주세요. 위에서 그 재료를 빼면 나머지 재료로 계획을 받을 수 있고, 잘못 넣었다면 냉장고에서 재료를 누르고 "잘못 넣었어요"로 지울 수 있어요.</div>`
+            : "";
+        if (hasPlans) return notFood;
+        if (notFood) return notFood;
         if (!AI_URL)
           return `<div class="card empty">${what} 기한 안에 다 쓰는 계획을 찾지 못했어요.<br />재료를 하나씩 따로 고르거나, 함께 쓸 재료를 더 넣어보세요.</div>`;
         const msg =
