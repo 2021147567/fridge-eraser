@@ -610,23 +610,6 @@
         color: var(--muted);
         margin-left: 4px;
       }
-      .custom {
-        display: grid;
-        grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-        gap: 8px;
-      }
-      .custom input,
-      .custom select {
-        width: 100%;
-        min-width: 0;
-        padding: 9px 10px;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        background: var(--surface);
-      }
-      .custom .full {
-        grid-column: 1 / -1;
-      }
       .kinds {
         margin-top: 8px;
         padding: 10px;
@@ -637,6 +620,69 @@
       }
       .kinds .chips {
         margin-top: 6px;
+      }
+      .add-panel input,
+      .add-panel select {
+        min-width: 0;
+        padding: 9px 10px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--surface);
+        color: inherit;
+        font: inherit;
+      }
+      #addSearch {
+        width: 100%;
+        font-size: 16px;
+      }
+      .draft {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        border: 1.5px solid var(--accent);
+        border-radius: 12px;
+      }
+      .draft-head {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        font-size: 17px;
+      }
+      .draft-head small {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .draft-x {
+        margin-left: auto;
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font-size: 16px;
+        cursor: pointer;
+      }
+      .draft-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+      }
+      .draft-row > span:first-child,
+      .exp-picks > span:first-child {
+        min-width: 52px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .draft .stepper input {
+        width: 70px;
+        text-align: center;
+        border: 0;
+        background: transparent;
+        font: inherit;
+        color: inherit;
+      }
+      .draft select {
+        width: auto;
       }
       .exp-picks {
         display: flex;
@@ -1880,6 +1926,9 @@
       let tab = "fridge";
       let openItem = null; // 냉장고에서 펼친 재료 id
       let kindOpen = null; // 세부 종류를 고르는 중인 상위 재료 (예: 돼지고기)
+      let addQuery = ""; // 재료 넣기 검색어
+      let browseOpen = false; // 재료 넣기에서 전체 목록을 펼쳤는지
+      let draft = null; // { name, amt, unit, exp, known } 넣기 전에 양·소비기한을 고르는 재료
       let selected = null; // 오늘 뭐 먹지에서 함께 지우려고 고른 재료 이름들 (null이면 자동으로 고름)
       let showMore = false; // 계획을 더 많이 볼지
       let showIntro = false; // 이미 시작한 사용자가 서비스 소개를 다시 보는 중인지
@@ -2154,7 +2203,7 @@
       function addItem(name, amt, exp, unit) {
         name = name.trim().replace(/\s+/g, "");
         if (!name) return;
-        if (!CATALOG[name] && unit && !(state.custom && state.custom[name])) {
+        if (!CATALOG[name] && !KIND_INFO[name] && unit && !(state.custom && state.custom[name])) {
           // 목록에 없는 재료: 고른 단위와 처음 넣은 양을 한 팩으로 기억해요
           const pack = amt > 0 ? amt : { 개: 1, g: 100, ml: 200 }[unit] || 1;
           const small = unit === "g" || unit === "ml";
@@ -2287,7 +2336,7 @@
         const faq = [
           [
             "재료를 일일이 입력하기 귀찮지 않나요?",
-            "자주 사는 재료는 한 번 누르면 한 팩 양과 소비기한까지 들어가요. 직접 입력할 때도 소비기한은 비워두면 알아서 잡아요.",
+            "재료 이름을 검색해서 고르면 한 팩 양과 보통의 소비기한이 미리 채워져 있어요. 가진 만큼만 고쳐서 넣으면 되고, 처음 넣는 재료만 소비기한을 골라주면 돼요.",
           ],
           [
             "요리를 잘 못하거나 시간이 없어요.",
@@ -2456,6 +2505,156 @@
         swapping = null;
       }
 
+      /* ───── 재료 넣기: 검색 → 양·소비기한 고르기 → 넣기 ───── */
+      // 검색할 수 있는 이름: 기본 재료(세부 종류가 있는 상위 재료는 빼고) + 세부 종류 + 직접 넣어본 재료
+      const knownNames = () =>
+        Object.keys(CATALOG)
+          .filter((n) => !KINDS[n])
+          .concat(Object.keys(KIND_INFO), Object.keys(state.custom || {}));
+      const isKnown = (n) => !!(CATALOG[n] || KIND_INFO[n] || (state.custom && state.custom[n]));
+
+      // 두 이름이 몇 글자 다른지 (오타 찾기용)
+      function editDistance(a, b) {
+        const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+        for (let j = 1; j <= b.length; j++) d[0][j] = j;
+        for (let i = 1; i <= a.length; i++)
+          for (let j = 1; j <= b.length; j++)
+            d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        return d[a.length][b.length];
+      }
+
+      // 검색 결과: 이름에 검색어가 들어간 재료 + 오타로 보이는 재료 + 직접 넣기
+      function searchNames(q) {
+        const names = knownNames();
+        const hits = names.filter((n) => n.includes(q));
+        // "돼지고기"처럼 상위 재료를 찾으면 그 세부 종류를 보여줘요
+        for (const [base, kinds] of Object.entries(KINDS))
+          if (base.includes(q) || q.includes(base)) hits.push(...Object.keys(kinds).filter((k) => !hits.includes(k)));
+        hits.sort((a, b) => (b.startsWith(q) - a.startsWith(q)) || a.length - b.length);
+        const near = q.length >= 2
+          ? names.filter((n) => !hits.includes(n) && editDistance(n, q) <= (q.length >= 4 ? 2 : 1))
+          : [];
+        return { hits: hits.slice(0, 12), near: near.slice(0, 3), exact: names.includes(q) };
+      }
+
+      const chipFor = (n) => {
+        const i = info(n);
+        return `<button class="chip" data-act="pick" data-name="${esc(n)}">${esc(n)}<small>${fmtAmt(i.pack, i.unit)}</small></button>`;
+      };
+
+      // 검색 결과 또는 전체 목록 (검색어를 칠 때마다 이 부분만 다시 그려요)
+      function renderAddResults() {
+        const q = addQuery.trim().replace(/\s+/g, "");
+        if (q) {
+          const { hits, near, exact } = searchNames(q);
+          return `${
+            near.length && !exact
+              ? `<div class="kinds"><span>혹시 이 재료인가요?</span><div class="chips">${near.map(chipFor).join("")}</div></div>`
+              : ""
+          }${hits.length ? `<div class="chips">${hits.map(chipFor).join("")}</div>` : ""}${
+            exact
+              ? ""
+              : `<button class="btn ghost wide" data-act="pick" data-name="${esc(q)}">'${esc(q)}' 직접 넣기</button>`
+          }`;
+        }
+        if (!browseOpen)
+          return `<button class="btn ghost wide" data-act="browse">목록에서 고르기 ▾</button>`;
+        const groups = {};
+        for (const [n, c] of Object.entries(CATALOG)) (groups[c[4]] ||= []).push(n);
+        return (
+          Object.entries(groups)
+            .map(([g, names]) => {
+              const open = names.includes(kindOpen) ? kindOpen : null;
+              return `<div class="chip-group"><h3>${g}</h3><div class="chips">${names
+                .map((n) =>
+                  KINDS[n]
+                    ? `<button class="chip ${open === n ? "on" : ""}" data-act="kind-open" data-name="${n}" aria-expanded="${open === n}">${n} ▾</button>`
+                    : chipFor(n),
+                )
+                .join("")}</div>${
+                open
+                  ? `<div class="kinds"><span>어떤 ${esc(open)}인가요?</span><div class="chips">${Object.keys(KINDS[open]).map(chipFor).join("")}</div></div>`
+                  : ""
+              }</div>`;
+            })
+            .join("") + `<button class="btn ghost wide" data-act="browse">목록 접기 ▴</button>`
+        );
+      }
+
+      // 고른 재료의 양과 소비기한을 정하는 칸
+      function renderDraft() {
+        const d = draft;
+        const picks = [
+          [3, "3일"],
+          [5, "5일"],
+          [7, "1주"],
+          [14, "2주"],
+        ]
+          .map(
+            ([n, t]) =>
+              `<button type="button" class="chip ${d.exp === plusDays(n) ? "on" : ""}" data-act="exp-pick" data-days="${n}">${t}</button>`,
+          )
+          .join("");
+        return `<div class="draft">
+          <div class="draft-head">
+            <b>${esc(d.name)}</b>${d.known ? "" : `<small>처음 넣는 재료</small>`}
+            <button class="draft-x" data-act="draft-cancel" aria-label="넣기 취소">✕</button>
+          </div>
+          <div class="draft-row">
+            <span>양</span>
+            <span class="stepper">
+              <button data-act="draft-step" data-dir="-1" aria-label="양 줄이기">−</button>
+              <input id="dAmt" type="number" min="0" step="any" inputmode="decimal" value="${d.amt}" aria-label="양" />
+              <button data-act="draft-step" data-dir="1" aria-label="양 늘리기">+</button>
+            </span>
+            ${
+              d.known
+                ? `<span>${d.unit}</span>`
+                : `<select id="dUnit" aria-label="단위">${["개", "g", "ml"]
+                    .map((u) => `<option ${u === d.unit ? "selected" : ""}>${u}</option>`)
+                    .join("")}</select>`
+            }
+          </div>
+          <div class="exp-picks">
+            <span>소비기한</span>
+            <input id="dExp" type="date" value="${d.exp}" aria-label="소비기한" />
+            ${picks}
+          </div>
+          ${d.known ? "" : `<p class="hint">포장에 날짜가 없으면 대략 골라도 돼요.</p>`}
+          <button class="btn wide" data-act="draft-add">냉장고에 넣기</button>
+        </div>`;
+      }
+
+      function openDraft(name) {
+        name = name.trim().replace(/\s+/g, "");
+        if (!name) return;
+        const known = isKnown(name);
+        const i = info(name);
+        draft = {
+          name,
+          amt: known ? i.pack : "",
+          unit: i.unit,
+          exp: known ? plusDays(i.days) : "",
+          known,
+        };
+        addQuery = "";
+        kindOpen = null;
+      }
+
+      function draftStep(dir) {
+        const unit = draft.known ? info(draft.name).unit : draft.unit;
+        const step = draft.known ? info(draft.name).step : unit === "개" ? 0.5 : 50;
+        const now = parseFloat(draft.amt) || 0;
+        draft.amt = Math.max(step, Math.round((now + dir * step) * 100) / 100);
+      }
+
+      // 잘못 넣은 재료: 기록에 남기지 않고 지워요
+      function removeItem(item) {
+        state.items = state.items.filter((i) => i.id !== item.id);
+        for (const p of state.plans) p.targets = p.targets.filter((t) => t.name !== item.name);
+        state.plans = state.plans.filter((p) => p.targets.length);
+      }
+
       function renderFridge() {
         const v = byId("view-fridge");
         if (!state.started || showIntro) {
@@ -2502,41 +2701,27 @@
                   </span>
                   <button class="btn small" data-act="eaten" data-id="${i.id}">다 먹었어요</button>
                   <button class="btn small ghost" data-act="thrown" data-id="${i.id}">버렸어요</button>
+                  <button class="btn small ghost" data-act="remove" data-id="${i.id}">잘못 넣었어요</button>
                 </div>`
                   : ""
               }
             </li>`;
               })
               .join("")
-          : `<li class="empty">냉장고가 비어 있어요. 아래에서 장 본 재료를 눌러 넣어보세요.</li>`;
-
-        const groups = {};
-        for (const [n, c] of Object.entries(CATALOG)) (groups[c[4]] ||= []).push(n);
-        const chips = Object.entries(groups)
-          .map(([g, names]) => {
-            const open = names.includes(kindOpen) ? kindOpen : null;
-            return `<div class="chip-group"><h3>${g}</h3><div class="chips">${names
-              .map((n) =>
-                KINDS[n]
-                  ? `<button class="chip ${open === n ? "on" : ""}" data-act="kind-open" data-name="${n}" aria-expanded="${open === n}">${n} ▾</button>`
-                  : `<button class="chip" data-act="quick-add" data-name="${n}">${n}<small>${fmtAmt(CATALOG[n][1], CATALOG[n][0])}</small></button>`,
-              )
-              .join("")}</div>${
-              open
-                ? `<div class="kinds"><span>어떤 ${esc(open)}인가요?</span><div class="chips">${Object.entries(KINDS[open])
-                    .map(
-                      ([k, [pack]]) =>
-                        `<button class="chip" data-act="quick-add" data-name="${k}">${k}<small>${pack}g</small></button>`,
-                    )
-                    .join("")}</div></div>`
-                : ""
-            }</div>`;
-          })
-          .join("");
+          : `<li class="empty">냉장고가 비어 있어요. 위에서 장 본 재료를 검색해 넣어보세요.</li>`;
 
         v.innerHTML = `
       ${sampleBanner()}
       ${items.length ? renderNow(items) : ""}
+      <div class="card add-panel">
+        <h2>장 본 재료 넣기</h2>
+        <form id="searchForm" autocomplete="off" role="search">
+          <input id="addSearch" type="search" enterkeyhint="go" value="${esc(addQuery)}"
+            placeholder="재료 검색 또는 직접 입력 (예: 고구마)" aria-label="재료 검색 또는 직접 입력" />
+        </form>
+        ${draft ? renderDraft() : ""}
+        <div id="addResults">${draft ? "" : renderAddResults()}</div>
+      </div>
       <div>
         <div class="sec-head">
           <h1 id="h-fridge">내 냉장고</h1>
@@ -2544,42 +2729,7 @@
         </div>
         <ul class="items">${rows}</ul>
       </div>
-      <div class="card add-panel">
-        <h2>장 본 재료 넣기</h2>
-        <p class="hint">한 번 누르면 한 팩이 들어가고, 소비기한은 평균보다 조금 짧게 잡아요.</p>
-        ${chips}
-        <form class="custom" id="customForm" autocomplete="off">
-          <input id="cName" class="full" list="known" placeholder="직접 입력 (예: 고구마)" aria-label="재료 이름" />
-          <input id="cAmt" type="number" min="0" step="any" placeholder="양 (선택)" aria-label="양" />
-          <select id="cUnit" aria-label="단위">
-            <option value="개">개</option>
-            <option value="g">g</option>
-            <option value="ml">ml</option>
-          </select>
-          <div class="exp-picks full">
-            <span>소비기한</span>
-            <input id="cExp" type="date" aria-label="소비기한" />
-            ${[
-              [3, "3일"],
-              [5, "5일"],
-              [7, "1주"],
-              [14, "2주"],
-            ]
-              .map(
-                ([d, t]) =>
-                  `<button type="button" class="chip" data-act="exp-pick" data-days="${d}">${t}</button>`,
-              )
-              .join("")}
-          </div>
-          <p class="hint full">목록에 없는 재료는 소비기한을 꼭 골라주세요. 포장에 날짜가 없으면 대략 골라도 돼요.</p>
-          <button class="btn full" type="submit">넣기</button>
-        </form>
-        <datalist id="known">${Object.keys(CATALOG)
-          .filter((n) => !KINDS[n])
-          .concat(Object.keys(KIND_INFO))
-          .map((n) => `<option value="${n}">`)
-          .join("")}</datalist>
-      </div>`;
+`;
       }
 
       /* ───── AI 레시피 ───── */
@@ -3138,10 +3288,6 @@
           tab = "fridge";
         } else if (act === "kind-open") {
           kindOpen = kindOpen === b.dataset.name ? null : b.dataset.name;
-        } else if (act === "quick-add") {
-          leaveSample();
-          addItem(b.dataset.name);
-          kindOpen = null;
         } else if (act === "toggle-item") {
           openItem = openItem === b.dataset.id ? null : b.dataset.id;
         } else if (item && (act === "dec" || act === "inc")) {
@@ -3232,10 +3378,35 @@
           openItem = b.dataset.id;
           scrollTarget = `[data-id="${b.dataset.id}"]`;
         } else if (act === "exp-pick") {
-          // 다시 그리면 입력 중인 칸이 지워지니까, 날짜 칸만 바꾸고 끝내요
-          byId("cExp").value = plusDays(Number(b.dataset.days));
-          document.querySelectorAll("[data-act=exp-pick]").forEach((x) => x.classList.toggle("on", x === b));
-          return;
+          if (draft) draft.exp = plusDays(Number(b.dataset.days));
+        } else if (act === "browse") {
+          browseOpen = !browseOpen;
+          kindOpen = null;
+        } else if (act === "pick") {
+          openDraft(b.dataset.name);
+          scrollTarget = ".draft";
+        } else if (act === "draft-cancel") {
+          draft = null;
+        } else if (act === "draft-step") {
+          draftStep(Number(b.dataset.dir));
+        } else if (act === "draft-add") {
+          const amt = parseFloat(draft.amt);
+          if (!(amt > 0)) {
+            toast("양을 적어주세요");
+            return;
+          }
+          // 계획이 모두 소비기한 기준이라, 보관 기간을 모르는 재료는 소비기한을 꼭 받아요
+          if (!draft.exp) {
+            toast(`${josa(draft.name, "은", "는")} 처음 넣는 재료라 소비기한을 골라주세요`);
+            return;
+          }
+          leaveSample();
+          addItem(draft.name, amt, draft.exp, draft.unit);
+          toast(`${josa(draft.name, "을", "를")} 냉장고에 넣었어요`);
+          draft = null;
+        } else if (item && act === "remove") {
+          removeItem(item);
+          toast(`${josa(item.name, "을", "를")} 지웠어요. 기록에는 남지 않아요.`);
         } else if (act === "ai-more") {
           if (selected && selected.length) fetchAiRecipes(selected.slice());
           return;
@@ -3285,25 +3456,35 @@
         }
       });
 
+      // 검색칸에서 Enter: 이름이 딱 맞는 재료가 있으면 그것, 없으면 적은 이름 그대로 넣기
       document.addEventListener("submit", (e) => {
-        if (e.target.id !== "customForm") return;
+        if (e.target.id !== "searchForm") return;
         e.preventDefault();
-        const name = byId("cName").value;
-        if (!name.trim()) {
-          toast("재료 이름을 적어주세요");
-          return;
-        }
-        const exp = byId("cExp").value || null;
-        const key = name.trim().replace(/\s+/g, "");
-        // 앱이 보관 기간을 모르는 재료는 소비기한을 받아요 (계획이 모두 소비기한 기준이라서)
-        if (!exp && !CATALOG[key] && !(state.custom && state.custom[key])) {
-          toast(`${josa(key, "은", "는")} 처음 넣는 재료라 소비기한을 골라주세요`);
-          byId("cExp").focus();
-          return;
-        }
-        leaveSample();
-        addItem(name, parseFloat(byId("cAmt").value) || 0, exp, byId("cUnit").value);
+        const q = addQuery.trim().replace(/\s+/g, "");
+        if (!q) return;
+        const { hits } = searchNames(q);
+        openDraft(hits.includes(q) ? q : hits.length === 1 ? hits[0] : q);
         render();
+      });
+
+      // 검색어를 칠 때는 결과 부분만 다시 그려요 (전체를 다시 그리면 입력 중인 칸이 끊겨요)
+      document.addEventListener("input", (e) => {
+        const id = e.target.id;
+        if (id === "addSearch") {
+          addQuery = e.target.value;
+          if (draft) {
+            draft = null;
+            document.querySelector(".draft")?.remove();
+          }
+          byId("addResults").innerHTML = renderAddResults();
+        } else if (draft && id === "dAmt") draft.amt = e.target.value;
+        else if (draft && id === "dUnit") draft.unit = e.target.value;
+        else if (draft && id === "dExp") {
+          draft.exp = e.target.value;
+          document.querySelectorAll(".draft [data-act=exp-pick]").forEach((x) =>
+            x.classList.toggle("on", draft.exp === plusDays(Number(x.dataset.days))),
+          );
+        }
       });
 
       // 시작 화면: 이미 시작한 사용자가 다시 들어오면 잠깐 보여주고 자동으로 넘어가요
