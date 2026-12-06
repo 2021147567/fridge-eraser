@@ -924,6 +924,13 @@
         padding-left: 18px;
         font-size: 14px;
       }
+      .video-link {
+        display: inline-block;
+        margin-top: 6px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--accent);
+      }
 
       /* ── 기록 ── */
       .score {
@@ -2826,7 +2833,7 @@
           // 냉장고에 없는 재료는 하나까지만 (더 사야 하는 레시피는 계획에서 빠져요)
           if (Object.keys(uses).filter((n) => !findItem(n)).length > 1) continue;
           const steps = (Array.isArray(r.steps) ? r.steps : [])
-            .map((x) => clean(x, 140))
+            .map((x) => clean(x, 200))
             .filter(Boolean)
             .slice(0, 6);
           const time = Math.min(90, Math.max(5, Math.round(Number(r.time) || 20)));
@@ -2869,6 +2876,10 @@
         return `<div class="card empty">${msg}<br />재료를 하나씩 따로 고르거나, 다시 받아보세요.
           <br /><button class="btn small" style="margin-top:10px" data-act="ai-more">레시피 다시 받기</button></div>`;
       }
+
+      // 만드는 법 영상: 특정 영상은 지워질 수 있어서, 유튜브 검색 결과로 연결해요
+      const videoUrl = (rc) =>
+        "https://www.youtube.com/results?search_query=" + encodeURIComponent(`${rc.name} 레시피`);
 
       function renderToday() {
         const v = byId("view-today");
@@ -3071,7 +3082,8 @@
               <span class="meal-day ${isLate(m) ? "late" : ""}">${mealWhen(m)}</span>
               <span><span class="meal-name">${rc.name}${rc.ai ? `<span class="ai-tag">AI</span>` : ""}</span>
                 <span class="meal-sub">${rc.time}분 · ${targetUsage(rc, p.targets, m.amts)}</span>
-                <details class="recipe"><summary>만드는 법</summary><ol>${rc.steps.map((s) => `<li>${s}</li>`).join("")}</ol></details>
+                <details class="recipe"><summary>만드는 법</summary><ol>${rc.steps.map((s) => `<li>${s}</li>`).join("")}</ol>
+                  <a class="video-link" href="${videoUrl(rc)}" target="_blank" rel="noopener">▶ 유튜브에서 만드는 법 보기</a></details>
               </span>
               ${
                 m.done
